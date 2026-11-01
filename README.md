@@ -13,8 +13,6 @@ C++ 面向对象程序设计课程项目：学生成绩管理系统，三人小�
 | [公共接口与业务约定](docs/03-interfaces.md) | 每个函数的职责、权限、错误返回、排名和绩点口径 |
 | [文件格式与输出约定](docs/04-data-and-reports.md) | TXT 导入、状态存储、审计、备份、报表和 SVG 图表 |
 | [验收清单与报告取证](docs/05-acceptance-and-reports.md) | 40 项待执行验收，以及两份课程报告的素材安排 |
-| [A 部分个人完成计划](docs/06-a-personal-plan.md) | AI 先实现、本人手写简化实验，分批完成 A 模块 |
-| [实验一轻量完成方案](docs/07-lab1-plan.md) | vector 与引用参数重载的共同题目、六个函数及提交安排 |
 | [公共 C++11 头文件](include/sgm/contracts.hpp) | 可以直接包含并据此实现的类型和抽象服务接口 |
 | [虚构测试数据](data/examples/README.md) | 导入样例、并列及缺失成绩的确定预期结果 |
 
