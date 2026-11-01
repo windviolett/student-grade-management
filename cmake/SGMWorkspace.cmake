@@ -1,0 +1,38 @@
+include_guard(GLOBAL)
+get_filename_component(SGM_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+if(NOT TARGET sgm_contracts)
+    add_library(sgm_contracts INTERFACE)
+    target_include_directories(sgm_contracts INTERFACE "${SGM_REPO_ROOT}/include")
+    target_compile_features(sgm_contracts INTERFACE cxx_std_11)
+endif()
+
+function(sgm_set_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -pedantic)
+    endif()
+endfunction()
+
+# With no implementation sources, expose an honest interface-only target.
+# Each owner supplies an explicit source list in their own CMakeLists.txt.
+function(sgm_add_workspace target public_header)
+    if(ARGN)
+        add_library(${target} STATIC ${ARGN})
+        target_link_libraries(${target} PUBLIC sgm_contracts)
+        target_include_directories(${target} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        sgm_set_warnings(${target})
+    else()
+        add_library(${target} INTERFACE)
+        target_link_libraries(${target} INTERFACE sgm_contracts)
+        target_include_directories(${target} INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        message(STATUS "${target}: implementation pending; checking public contract only")
+    endif()
+    add_executable(${target}_contract "${SGM_REPO_ROOT}/tests/contract_smoke.cpp")
+    target_link_libraries(${target}_contract PRIVATE ${target})
+    target_compile_definitions(${target}_contract PRIVATE
+        "SGM_MODULE_PUBLIC_HEADER=\"${public_header}\"")
+    sgm_set_warnings(${target}_contract)
+    add_test(NAME ${target}_contract COMMAND ${target}_contract)
+endfunction()

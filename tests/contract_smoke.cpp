@@ -1,4 +1,7 @@
 #include "sgm/contracts.hpp"
+#ifdef SGM_MODULE_PUBLIC_HEADER
+#include SGM_MODULE_PUBLIC_HEADER
+#endif
 #include <type_traits>
 #include <iostream>
 

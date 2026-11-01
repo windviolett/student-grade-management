@@ -76,3 +76,8 @@ Testing/
 /tmp/
 .env
 .env.*
+
+# Member-local runtime data and Python check caches
+/workspaces/*/runtime/
+__pycache__/
+*.pyc

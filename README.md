@@ -13,6 +13,7 @@ C++ 面向对象程序设计课程项目：学生成绩管理系统，三人小�
 | [公共接口与业务约定](docs/03-interfaces.md) | 每个函数的职责、权限、错误返回、排名和绩点口径 |
 | [文件格式与输出约定](docs/04-data-and-reports.md) | TXT 导入、状态存储、审计、备份、报表和 SVG 图表 |
 | [验收清单与报告取证](docs/05-acceptance-and-reports.md) | 40 项待执行验收，以及两份课程报告的素材安排 |
+| [三人独立工作区使用说明](docs/06-workspace-guide.md) | 目录隔离、独立构建、范围检查和提交规范 |
 | [公共 C++11 头文件](include/sgm/contracts.hpp) | 可以直接包含并据此实现的类型和抽象服务接口 |
 | [虚构测试数据](data/examples/README.md) | 导入样例、并列及缺失成绩的确定预期结果 |
 
@@ -25,6 +26,16 @@ C++ 面向对象程序设计课程项目：学生成绩管理系统，三人小�
 | C 成员三 | 个人汇总、绩点、排名、统计、TXT 导出及图表 | 30% |
 
 预算比例用于排期，报告中的实际贡献比例在开发后填写。三人各自负责本模块的菜单、测试和报告素材。B、C 通过同一套存储和权限接口工作；正式文件只由 A 的存储实现管理。
+
+## 各自的工作入口
+
+| 成员 | 任务说明 | 实现与提交规范 |
+| --- | --- | --- |
+| A | [a_foundation/TASKS.md](workspaces/a_foundation/TASKS.md) | [A 的 AGENTS.md](workspaces/a_foundation/AGENTS.md) |
+| B | [b_academic/TASKS.md](workspaces/b_academic/TASKS.md) | [B 的 AGENTS.md](workspaces/b_academic/AGENTS.md) |
+| C | [c_analytics/TASKS.md](workspaces/c_analytics/TASKS.md) | [C 的 AGENTS.md](workspaces/c_analytics/AGENTS.md) |
+
+先读根 [AGENTS.md](AGENTS.md)，每人只改本目录，源码、测试、说明和构建均独立；共享合同只读。给 AI 的开工说明和个人目录构建命令见工作区使用说明。
 
 ## 技术与范围
 
@@ -54,7 +65,7 @@ Windows 运行 `build\contract_smoke.exe`；Linux/macOS 可把输出名改为 `b
 C++11 contract checks passed; business features are not implemented.
 ```
 
-公共头文件与上述检查已使用 Windows 上的 GCC 4.9.2 编译并运行通过。该检查只验证接口和结果类型，不验证尚未实现的业务；CMake 构建路径尚未在本次环境执行。后续加入具体服务后，另建应用目标，并执行验收清单。
+已在 Windows 使用 GCC 4.9.2 和 CMake 4.4.4 验证三个工作区的独立构建及根联合构建，接口检查全部通过；范围检查工具的 10 项测试通过。这些检查验证协作框架和公共接口，业务功能仍待实现。实际服务及 app/main.cpp 完成后可启用 SGM_BUILD_APP；远端自动检查在 PR 创建后触发，结果以实际检查页面为准。
 
 ## 仓库纪律
 
