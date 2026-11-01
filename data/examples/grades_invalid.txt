@@ -1,0 +1,4 @@
+SGM_GRADES	1
+student_id	course_id	score
+S001	CPP	90.00
+S002	CPP	101.00
