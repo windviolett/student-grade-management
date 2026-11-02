@@ -9,6 +9,21 @@ namespace foundation {
 
 struct FoundationOptions { std::string dataDirectory = "data/live"; };
 
+// Trusted A runtime hook. It must invalidate the SAME sessions that the injected
+// IAccessControl resolves. No token contents or concrete session table are public.
+class IAccountSessionInvalidator {
+public:
+    virtual ~IAccountSessionInvalidator() {}
+    virtual void revokeAccounts(const std::vector<Id>& accountIds) noexcept = 0;
+};
+
+// Composable A3 slice: listAccounts and setAccountsEnabled are implemented.
+// Other IIdentityService methods explicitly return NotImplemented. Dependencies
+// must outlive the returned service; no login, fixtures or disk store is created.
+std::unique_ptr<IIdentityService> createAccountIdentityService(
+    IDataStore& store, IAccessControl& access, IAuditSink& audit,
+    IAccountSessionInvalidator& sessions);
+
 // Owns every referenced service and its private dependencies. Keep this object
 // alive until all academic/report services and menus have been destroyed.
 class IFoundationModule {
