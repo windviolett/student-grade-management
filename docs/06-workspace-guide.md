@@ -30,7 +30,9 @@ A 另有 app 目录负责主程序和装配。build、runtime 按需生成，不
 
 ## 依赖和装配
 
-业务行为仍以 [contracts.hpp](../include/sgm/contracts.hpp) 为共同合同。三个 module.hpp 是创建和连接模块的公开入口，当前均只有声明，没有业务实现。
+业务行为仍以 [contracts.hpp](../include/sgm/contracts.hpp) 为共同合同。三个 module.hpp 是创建和连接模块的公开入口；三个完整模块工厂目前仍待实现。
+
+A 已另外提供 `createAccountIdentityService`，可创建支持账号列表和启停的局部实现，见 [账号对接说明](../workspaces/a_foundation/docs/account-identity.md)。它接收可信运行时注入的依赖；完整 `openFoundation`、B/C 工厂及整套运行时仍待实现。
 
 - A 基础库提供存储、权限、账号、审计及备份，本身不依赖 B/C。
 - B 接收存储、权限及日志写接口，返回 IAcademicService。
@@ -84,6 +86,17 @@ A/B/C 只允许自己的树。INTEGRATION 允许共享文件、A 的入口和 B/
 已准备的 [PR 检查流程](../.github/workflows/workspace-checks.yml) 会按来源分支识别角色，执行范围检查，分别构建三个工作区和根项目。角色来自分支约定，不是 GitHub 登录人的身份认证。集成分支创建 PR 后触发远端检查，结果以实际检查页面为准；服务器端必需检查、分支保护和审阅者配置未更改。
 
 工作流采用 GitHub 官方 [checkout](https://github.com/actions/checkout) 和 [setup-python](https://github.com/actions/setup-python) 的用法，仅请求读仓库权限。它能发现误改路径，不能替代评审或按账号设置的访问控制。
+
+## 提交时显示自己的账号
+
+在自己的克隆中配置一次本仓库身份，再交给 AI 代操作时沿用该身份。不要修改他人的克隆或全局身份，也不要把三人的提交都设置为组长。
+
+```sh
+git config --local user.name "你的GitHub用户名"
+git config --local user.email "你自己的GitHub关联邮箱"
+```
+
+可以使用自己账号的 GitHub 隐私邮箱，格式及关联方式见 [GitHub 提交邮箱说明](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address)。提交前检查 `git var GIT_AUTHOR_IDENT`；已经发布的历史署名不会因更改这个设置自动更新。发现旧署名有误先协调，日常协作不强制推送公共分支。
 
 ## 给各自 AI 的开工说明
 
