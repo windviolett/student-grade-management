@@ -1,12 +1,14 @@
 # A 基础设施任务说明
 
-负责人为组长。目标是让三个模块使用同一份数据、可靠权限和统一日志，并装配成可运行程序。阅读本目录 `AGENTS.md`，公共函数行为以根 `docs/03-interfaces.md` 为准。本页全部任务尚待实现。
+负责人为组长。目标是让三个模块使用同一份数据、可靠权限和统一日志，并装配成可运行程序。阅读本目录 `AGENTS.md`，公共函数行为以根 `docs/03-interfaces.md` 为准。
+
+当前增量已实现 A3 中的账号列表查询和启停核心、两个合同接口适配、会话撤销及本地测试支撑，并通过公开 createAccountIdentityService 提供装配入口，见 [实现说明](docs/account-identity.md)。A3 的创建、重置、删除以及完整登录、正式存储和完整运行时装配仍待实现；下表为完整任务目标，不表示已经全部完成。
 
 ## 交付接口
 
 实现 `IDataStore`、`IAccessControl`、`IPasswordHasher`、`IIdentityService`、`IAuditSink`、`IAuditService`、`IBackupService`。通过本目录公开的 `openFoundation()` 和 `IFoundationModule` 提供服务；模块内部状态不对外暴露。
 
-| 编号 | 待完成任务 | 可以验收的结果 |
+| 编号 | 任务目标 | 可以验收的结果 |
 | --- | --- | --- |
 | A1 | 测试内存存储、角色与日志替身；独立构建及公共入口基础 | B、C 可按合同编写测试；替身不混入正式程序 |
 | A2 | 首次管理员初始化、会话、登录退出、自主改密及强制改密 | 真密码校验，禁用或无效会话被拒，旧会话撤销 |

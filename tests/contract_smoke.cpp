@@ -24,6 +24,6 @@ int main() {
     if (denied.ok() || denied.status.code != sgm::ErrorCode::PermissionDenied) return 3;
     sgm::StudentSummary empty;
     if (empty.averageAvailable || empty.gpaAvailable) return 4;
-    std::cout << "C++11 contract checks passed; business features are not implemented.\n";
+    std::cout << "C++11 contract checks passed.\n";
     return 0;
 }

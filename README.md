@@ -2,7 +2,7 @@
 
 C++ 面向对象程序设计课程项目：学生成绩管理系统，三人小组协作开发。
 
-当前仓库已整理需求、三人分工、公共函数接口、文件格式和验收计划。原始版本只有项目说明，**业务功能仍待实现**；接口检查可以运行，完整管理系统尚不能运行。
+当前仓库已整理需求、三人分工、公共函数接口、文件格式和验收计划。**A 已实现账号列表查询、单个及批量启停，以及可复用的公开创建入口**；完整登录、磁盘存储、B/C 业务和整套管理系统仍待实现。
 
 ## 先看这几份文档
 
@@ -37,6 +37,23 @@ C++ 面向对象程序设计课程项目：学生成绩管理系统，三人小�
 
 先读根 [AGENTS.md](AGENTS.md)，每人只改本目录，源码、测试、说明和构建均独立；共享合同只读。给 AI 的开工说明和个人目录构建命令见工作区使用说明。
 
+## 已接入的 A 功能
+
+- 账号列表返回公开资料的副本，账号查询使用 vector 遍历。
+- 单个及批量启停复用引用参数重载；批次全部通过校验后才统一提交。
+- 管理员鉴权、当前及最后启用管理员保护、数据与审计一起提交、成功禁用后撤销会话。
+- 公开 `createAccountIdentityService` 返回既有 `IIdentityService`，装配层只需包含 A 的 `module.hpp`。
+
+详见 [实现及对接说明](workspaces/a_foundation/docs/account-identity.md)。这些代码已编入 `sgm_foundation`；演示的预置身份和内存替身只用于验证。后续仍需实现正式登录、存储、日志等基础服务，再装配完整程序。
+
+```sh
+cmake -S workspaces/a_foundation -B workspaces/a_foundation/build
+cmake --build workspaces/a_foundation/build
+cmake -E chdir workspaces/a_foundation/build ctest --output-on-failure
+```
+
+Windows 单配置构建后可运行 `workspaces/a_foundation/build/a_account_demo.exe --auto`，也可直接打开演示菜单；多配置构建使用对应的 Debug/Release 子目录。
+
 ## 技术与范围
 
 建议 C++11、控制台、本地 TXT，不要求数据库。两种图表以 SVG 文件在本地浏览器打开，并保存配套统计 TXT。三类用户、角色权限、基础管理、排名统计、进阶导入导出、图表、日志和备份恢复均有任务归属。
@@ -62,10 +79,10 @@ g++ -std=c++11 -Wall -Wextra -pedantic -Iinclude tests/contract_smoke.cpp -o bui
 Windows 运行 `build\contract_smoke.exe`；Linux/macOS 可把输出名改为 `build/contract_smoke` 后运行。预期输出：
 
 ```text
-C++11 contract checks passed; business features are not implemented.
+C++11 contract checks passed.
 ```
 
-已在 Windows 使用 GCC 4.9.2 和 CMake 4.4.4 验证三个工作区的独立构建及根联合构建，接口检查全部通过；范围检查工具的 10 项测试通过。这些检查验证协作框架和公共接口，业务功能仍待实现。实际服务及 app/main.cpp 完成后可启用 SGM_BUILD_APP；远端自动检查在 PR 创建后触发，结果以实际检查页面为准。
+已在 Windows 使用 GCC 4.9.2 和 CMake 4.4.4 验证工作区及根构建。本次 A 独立构建的 4 项 CTest、根构建的 7 项 CTest 全部通过，其中账号行为检查含 20 项用例，并包含只通过公开头文件创建服务的对接检查；范围检查工具的 10 项测试通过。实际服务及 app/main.cpp 完成后可启用 SGM_BUILD_APP；远端自动检查在 PR 创建后触发，结果以实际检查页面为准。
 
 ## 仓库纪律
 
