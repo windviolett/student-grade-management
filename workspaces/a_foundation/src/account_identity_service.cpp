@@ -72,26 +72,34 @@ Result<std::vector<AccountInfo> > AccountIdentityService::listAccounts(const Ses
 Status AccountIdentityService::setAccountsEnabled(const SessionToken& token,
                                                   const std::vector<Id>& ids, bool enabled) {
     const std::string action = enabled ? "account.enable" : "account.disable";
+    // Before validation, log only a bounded summary, never raw caller input.
+    std::ostringstream summary;
+    summary << "accounts(count=" << ids.size() << ')';
+    const std::string rejectedTarget = summary.str();
     Context context;
     const Status permission = prepare(token, context);
-    if (!permission.ok()) return failed(context, action, "accounts", permission);
-    if (!enabled && std::find(ids.begin(), ids.end(), context.actor.accountId) != ids.end())
-        return failed(context, action, "accounts", Status::failure(
-            ErrorCode::PermissionDenied, "cannot disable the current account"));
+    if (!permission.ok()) return failed(context, action, rejectedTarget, permission);
 
     // An ID calls the single overload; an ID list calls the batch overload.
     const Status changed = ids.size() == 1
         ? account_ops::setEnabled(context.state.accounts, ids.front(), enabled)
         : account_ops::setEnabled(context.state.accounts, ids, enabled);
-    if (!changed.ok()) return failed(context, action, "accounts", changed);
+    if (!changed.ok()) return failed(context, action, rejectedTarget, changed);
     std::ostringstream target;
     for (std::size_t i = 0; i < ids.size(); ++i) {
         if (i) target << ',';
         target << ids[i];
     }
-    const std::vector<AuditEvent> events(1, event(context, action, target.str(), ErrorCode::Ok));
+    const std::string validatedTarget = target.str();
+    // Batch validation precedes self-protection, so duplicate IDs consistently
+    // return InvalidArgument. Rejection discards this candidate snapshot.
+    if (!enabled && std::find(ids.begin(), ids.end(), context.actor.accountId) != ids.end())
+        return failed(context, action, validatedTarget, Status::failure(
+            ErrorCode::PermissionDenied, "cannot disable the current account"));
+
+    const std::vector<AuditEvent> events(1, event(context, action, validatedTarget, ErrorCode::Ok));
     const Status committed = store_.commit(context.state.revision, context.state, events);
-    if (!committed.ok()) return failed(context, action, "accounts", committed);
+    if (!committed.ok()) return failed(context, action, validatedTarget, committed);
     // No fallible work between successful commit and session revocation.
     if (!enabled) sessions_.revokeAccounts(ids);
     return Status::success();
