@@ -38,13 +38,16 @@ Status setEnabled(AccountList& accounts, const Id& id, bool enabled) {
 
 Status setEnabled(AccountList& accounts, const std::vector<Id>& ids, bool enabled) {
     if (ids.empty()) return Status::failure(ErrorCode::InvalidArgument, "empty account batch");
-    std::vector<std::size_t> targets;
-    targets.reserve(ids.size());
-    // 先收集并校验所有目标的位置，任一目标无效就返回，不改变原容器。
+    // Validate the whole request shape before target lookup or business guards.
     for (std::size_t i = 0; i < ids.size(); ++i) {
         if (!validId(ids[i])) return Status::failure(ErrorCode::InvalidArgument, "invalid account ID");
         for (std::size_t j = 0; j < i; ++j)
             if (ids[j] == ids[i]) return Status::failure(ErrorCode::InvalidArgument, "duplicate account ID");
+    }
+    std::vector<std::size_t> targets;
+    targets.reserve(ids.size());
+    // 先收集并校验所有目标的位置，任一目标无效就返回，不改变原容器。
+    for (std::size_t i = 0; i < ids.size(); ++i) {
         std::size_t index = 0;
         while (index < accounts.size() && accounts[index].info.accountId != ids[i]) ++index;
         if (index == accounts.size()) return Status::failure(ErrorCode::NotFound, "account does not exist");

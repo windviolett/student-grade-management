@@ -39,13 +39,26 @@ void missingTargetRollsBackWholeBatch() {
     CHECK(enabled(f.store.peek(), "S001") && f.store.commitCalls == 0);
     CHECK(f.access.principal(studentToken()).ok());
     CHECK(f.audit.events.size() == 1 && f.audit.events[0].outcome == ErrorCode::NotFound);
+    CHECK(f.audit.events[0].target == "accounts(count=2)");
 }
 void invalidBatchesNeverWrite() {
-    const std::vector<std::vector<Id> > batches = {{}, {"S001", "S001"}, {"bad/id"}, {""}, {Id(33, 'A')}};
+    const std::vector<std::vector<Id> > batches = {
+        {"A001", "A001"}, {"A001", "S001", "A001"}, {}, {"S001", "S001"},
+        {"X999", "A001", "A001"}, {"A001", "X999", "A001"}, {"X999", "X999"},
+        {"bad/id"}, {""}, {Id(33, 'A')}
+    };
     for (std::size_t i = 0; i < batches.size(); ++i) {
-        Fixture f;
-        CHECK(f.identity.setAccountsEnabled(adminToken(), batches[i], false).code == ErrorCode::InvalidArgument);
-        CHECK(f.store.commitCalls == 0 && enabled(f.store.peek(), "S001"));
+        for (int state = 0; state < 2; ++state) {
+            Fixture f;
+            CHECK(f.identity.setAccountsEnabled(adminToken(), batches[i], state != 0).code
+                  == ErrorCode::InvalidArgument);
+            CHECK(f.store.commitCalls == 0 && enabled(f.store.peek(), "S001"));
+            CHECK(enabled(f.store.peek(), "A001") && enabled(f.store.peek(), "S002"));
+            CHECK(f.access.principal(adminToken()).ok() && f.access.principal(studentToken()).ok());
+            std::ostringstream summary;
+            summary << "accounts(count=" << batches[i].size() << ')';
+            CHECK(f.audit.events.size() == 1 && f.audit.events[0].target == summary.str());
+        }
     }
 }
 void lastAdministratorProtected() {
@@ -59,6 +72,9 @@ void ownAccountCannotBeDisabled() {
     Fixture f(state);
     CHECK(f.identity.setAccountsEnabled(adminToken(), {"A001", "S001"}, false).code == ErrorCode::PermissionDenied);
     CHECK(f.store.commitCalls == 0 && enabled(f.store.peek(), "S001"));
+    CHECK(enabled(f.store.peek(), "A001"));
+    CHECK(f.access.principal(adminToken()).ok() && f.access.principal(studentToken()).ok());
+    CHECK(f.audit.events.size() == 1 && f.audit.events[0].target == "A001,S001");
 }
 void listingIsAuditedWithoutCommit() {
     Fixture f;
@@ -74,7 +90,7 @@ void nonAdminsDenied() {
         Fixture f;
         const Result<std::vector<AccountInfo> > result = f.identity.listAccounts(tokens[i]);
         CHECK(result.status.code == ErrorCode::PermissionDenied && result.value.empty());
-        CHECK(f.identity.setAccountsEnabled(tokens[i], {"S002"}, false).code == ErrorCode::PermissionDenied);
+        CHECK(f.identity.setAccountsEnabled(tokens[i], {"A001", "A001"}, false).code == ErrorCode::PermissionDenied);
         CHECK(f.store.commitCalls == 0 && enabled(f.store.peek(), "S002"));
         CHECK(f.audit.events.size() == 2 && f.audit.events[0].actorKnown);
     }
@@ -83,12 +99,18 @@ void invalidSessionDeniedAndNotLogged() {
     Fixture f;
     const std::string secret = "unknown-private-token";
     CHECK(f.identity.listAccounts(secret).status.code == ErrorCode::Unauthenticated);
-    CHECK(f.identity.setAccountsEnabled(secret, {"S001"}, false).code == ErrorCode::Unauthenticated);
+    CHECK(f.identity.setAccountsEnabled(secret, {"S001", secret}, false).code == ErrorCode::Unauthenticated);
     CHECK(f.audit.events.size() == 2 && !f.audit.events[0].actorKnown);
+    CHECK(f.audit.events[1].target == "accounts(count=2)");
     for (std::size_t i = 0; i < f.audit.events.size(); ++i) {
         const AuditEvent& e = f.audit.events[i];
         CHECK((e.detail + e.target + e.actorAccountId + e.actorUsername).find(secret) == std::string::npos);
     }
+    Fixture known;
+    CHECK(known.identity.setAccountsEnabled(adminToken(), {"S001", secret}, false).code == ErrorCode::NotFound);
+    CHECK(known.store.commitCalls == 0 && enabled(known.store.peek(), "S001"));
+    CHECK(known.audit.events.size() == 1 && known.audit.events[0].target == "accounts(count=2)");
+    CHECK((known.audit.events[0].detail + known.audit.events[0].target).find(secret) == std::string::npos);
 }
 void forcedPasswordChangeBlocksBusiness() {
     DatabaseState state = sampleState(); state.accounts[0].info.mustChangePassword = true;
@@ -126,13 +148,22 @@ void reenablingDoesNotResurrectOldSessions() {
 }
 void failedCommitPreservesDataSessionsAndSuccessLog() {
     const ErrorCode errors[] = {ErrorCode::IoError, ErrorCode::Conflict, ErrorCode::AuditUnavailable};
+    const std::vector<std::vector<Id> > batches = {{"S001"}, {"S002"}, {"S001", "S002"}};
     for (std::size_t i = 0; i < 3; ++i) {
-        Fixture f; f.store.commitFailure = errors[i];
-        CHECK(f.identity.setAccountsEnabled(adminToken(), {"S001", "S002"}, false).code == errors[i]);
-        CHECK(enabled(f.store.peek(), "S001") && enabled(f.store.peek(), "S002"));
-        CHECK(f.store.peek().revision == 0 && f.store.committedEvents.empty());
-        CHECK(f.access.principal(studentToken()).ok());
-        CHECK(f.audit.events.size() == 1 && f.audit.events[0].outcome == errors[i]);
+        for (std::size_t j = 0; j < batches.size(); ++j) {
+            for (int state = 0; state < 2; ++state) {
+                Fixture f; f.store.commitFailure = errors[i];
+                CHECK(f.identity.setAccountsEnabled(adminToken(), batches[j], state != 0).code == errors[i]);
+                CHECK(f.store.commitCalls == 1);
+                CHECK(enabled(f.store.peek(), "S001") && enabled(f.store.peek(), "S002"));
+                CHECK(f.store.peek().revision == 0 && f.store.committedEvents.empty());
+                CHECK(f.access.principal(studentToken()).ok() && f.access.principal(secondStudentToken()).ok());
+                CHECK(f.audit.events.size() == 1 && f.audit.events[0].outcome == errors[i]);
+                const std::string target = j == 0 ? "S001" : j == 1 ? "S002" : "S001,S002";
+                CHECK(f.audit.events[0].target == target);
+                CHECK(f.audit.events[0].action == (state ? "account.enable" : "account.disable"));
+            }
+        }
     }
 }
 void snapshotFailureIsNotAnEmptySuccess() {
