@@ -1,7 +1,20 @@
 #include "session_registry.hpp"
+#include "password_hasher.hpp"
 #include <algorithm>
 
 namespace sgm { namespace foundation {
+
+Result<SessionToken> SessionRegistry::issue(const Id& accountId) {
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        auto token = secureRandomHex(32);
+        if (!token.ok()) return token;
+        const Status status = add(token.value, accountId);
+        if (status.ok()) return token;
+        if (status.code != ErrorCode::AlreadyExists)
+            return Result<SessionToken>::failure(status.code, status.message);
+    }
+    return Result<SessionToken>::failure(ErrorCode::IoError, "could not allocate a unique session token");
+}
 
 Status SessionRegistry::add(const SessionToken& token, const Id& accountId) {
     if (token.empty() || accountId.empty())
@@ -21,11 +34,20 @@ Result<Id> SessionRegistry::accountFor(const SessionToken& token) const {
     return Result<Id>::failure(ErrorCode::Unauthenticated, "session is not active");
 }
 
+void SessionRegistry::revoke(const SessionToken& token) noexcept {
+    entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
+        [&token](const Entry& entry) { return entry.token == token; }), entries_.end());
+}
+
 void SessionRegistry::revokeAccounts(const std::vector<Id>& accountIds) noexcept {
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
         [&accountIds](const Entry& entry) {
             return std::find(accountIds.begin(), accountIds.end(), entry.accountId) != accountIds.end();
         }), entries_.end());
+}
+
+void SessionRegistry::revokeAll() noexcept {
+    entries_.clear();
 }
 
 } }

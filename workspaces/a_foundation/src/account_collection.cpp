@@ -1,18 +1,9 @@
 #include "account_collection.hpp"
+#include "model_rules.hpp"
 #include <algorithm>
+#include <set>
 
 namespace sgm { namespace foundation { namespace account_ops {
-namespace {
-bool validId(const Id& id) {
-    if (id.empty() || id.size() > 32) return false;
-    for (std::size_t i = 0; i < id.size(); ++i) {
-        const char c = id[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
-    }
-    return true;
-}
-}
 
 std::vector<AccountInfo> publicAccounts(const AccountList& accounts) {
     std::vector<AccountInfo> result;
@@ -37,22 +28,9 @@ Status setEnabled(AccountList& accounts, const Id& id, bool enabled) {
 }
 
 Status setEnabled(AccountList& accounts, const std::vector<Id>& ids, bool enabled) {
-    if (ids.empty()) return Status::failure(ErrorCode::InvalidArgument, "empty account batch");
-    // Validate the whole request shape before target lookup or business guards.
-    for (std::size_t i = 0; i < ids.size(); ++i) {
-        if (!validId(ids[i])) return Status::failure(ErrorCode::InvalidArgument, "invalid account ID");
-        for (std::size_t j = 0; j < i; ++j)
-            if (ids[j] == ids[i]) return Status::failure(ErrorCode::InvalidArgument, "duplicate account ID");
-    }
-    std::vector<std::size_t> targets;
-    targets.reserve(ids.size());
-    // 先收集并校验所有目标的位置，任一目标无效就返回，不改变原容器。
-    for (std::size_t i = 0; i < ids.size(); ++i) {
-        std::size_t index = 0;
-        while (index < accounts.size() && accounts[index].info.accountId != ids[i]) ++index;
-        if (index == accounts.size()) return Status::failure(ErrorCode::NotFound, "account does not exist");
-        targets.push_back(index);
-    }
+    const auto found = accountTargets(accounts, ids);
+    if (!found.ok()) return found.status;
+    const auto& targets = found.value;
     if (!enabled) {
         std::size_t remainingAdmins = 0;
         for (std::size_t i = 0; i < accounts.size(); ++i)
@@ -65,6 +43,25 @@ Status setEnabled(AccountList& accounts, const std::vector<Id>& ids, bool enable
     for (std::size_t i = 0; i < targets.size(); ++i)
         accounts[targets[i]].info.enabled = enabled;
     return Status::success();
+}
+
+Result<std::vector<std::size_t> > accountTargets(const AccountList& accounts, const std::vector<Id>& ids) {
+    typedef Result<std::vector<std::size_t> > Targets;
+    if (ids.empty()) return Targets::failure(ErrorCode::InvalidArgument, "empty account batch");
+    std::set<Id> seen;
+    for (const Id& id : ids) {
+        if (!validId(id)) return Targets::failure(ErrorCode::InvalidArgument, "invalid account ID");
+        if (!seen.insert(id).second) return Targets::failure(ErrorCode::InvalidArgument, "duplicate account ID");
+    }
+    std::vector<std::size_t> targets;
+    targets.reserve(ids.size());
+    for (const Id& id : ids) {
+        std::size_t index = 0;
+        while (index < accounts.size() && accounts[index].info.accountId != id) ++index;
+        if (index == accounts.size()) return Targets::failure(ErrorCode::NotFound, "account does not exist");
+        targets.push_back(index);
+    }
+    return Targets::success(std::move(targets));
 }
 
 } } }

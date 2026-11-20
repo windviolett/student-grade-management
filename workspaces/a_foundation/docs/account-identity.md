@@ -1,6 +1,6 @@
 # 账号查询与启停增量实现
 
-当前实现 A3 中的账号列表查询及启停，包含内部 vector 计算函数、IIdentityService 适配、私有会话撤销组件、公开创建入口，以及独立演示和测试。真实登录、密码处理、账号创建删除、文件持久化、全套日志与备份运行时仍待后续实现。
+本文记录从实验一接入项目的账号查询与启停，以及可独立注入依赖的 createAccountIdentityService。项目通过 openFoundation 创建正式运行时，使用方式见 [基础模块说明](foundation-runtime.md)。
 
 ## 已实现接口
 
@@ -8,15 +8,15 @@
 | --- | --- |
 | listAccounts | 通过令牌、当前账号及权限策略验证管理员，返回 AccountInfo 副本，记录查询事件 |
 | setAccountsEnabled | 预校验全部目标、保护当前及最后启用管理员，一次提交数据与审计，成功禁用后撤销全部相关会话 |
-| 其余 IIdentityService 方法 | 明确返回 NotImplemented，不进行真实登录或密码操作 |
+| 其余 IIdentityService 方法 | 此独立工厂返回 NotImplemented，正式运行时通过 openFoundation 实现 |
 
-生产源码位于 src：account_collection 展示 vector 遍历、查找和引用重载；account_identity_service 提供两个合同接口的实现；session_registry 负责已有令牌的存储与撤销，不生成登录令牌。
+生产源码位于 src。account_collection 使用 vector 遍历、查找和引用重载。account_identity_service 将查询和启停接入合同。session_registry 统一签发、存储和撤销令牌。
 
-完整工厂 openFoundation 及 IFoundationModule 暂未实现。这个增量已通过 A 的 module.hpp 提供 createAccountIdentityService，返回既有合同 IIdentityService；调用方不需要包含 src 中的头文件。共同合同 contracts.hpp 和 B、C 的接口没有变更。
+module.hpp 提供 createAccountIdentityService，返回既有合同 IIdentityService。独立测试可以注入依赖来验证查询与启停。
 
-## 接到 A 的运行时
+## 独立验证查询和启停
 
-下面的代码放在 A 的可信装配层中。store、access、audit 和 sessionInvalidator 由运行时持有，必须比 identity 活得更久；菜单仅接收 IIdentityService 和已登录的令牌。
+store、access、audit 和 sessionInvalidator 由调用方持有，生命周期长于 identity。菜单接收 IIdentityService 和已登录的令牌。
 
 ```cpp
 #include "sgm/foundation/module.hpp"

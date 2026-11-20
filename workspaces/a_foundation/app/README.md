@@ -1,7 +1,5 @@
 # 应用装配入口
 
-A 在此实现 main.cpp、登录及账号菜单。基础运行时先创建，随后将其存储、权限和审计引用交给 B/C 工厂，最后组合菜单。按相反顺序销毁，保证注入引用仍有效。
+main.cpp 提供首次管理员初始化、登录、退出、改密、账号管理、日志及备份恢复。A 的独立目标 a_foundation_cli 使用正式 TXT 状态文件。构建与操作方法见 [基础模块说明](../docs/foundation-runtime.md)。
 
-只包含三个模块公开 module.hpp，不包含 B/C 的私有实现。main.cpp 和三个模块的实际服务完成后，可在根配置时启用 SGM_BUILD_APP；当前不提供假装可用的空主程序。
-
-账号列表和启停已提供可复用实现：包含 `sgm/foundation/module.hpp`，调用 `createAccountIdentityService(store, access, audit, sessionInvalidator)`，得到 `std::unique_ptr<IIdentityService>`。正式运行时需要注入自己的存储、权限、日志和同源会话撤销钩子；使用方式和已实现范围见 [账号增量说明](../docs/account-identity.md)。测试身份和内存替身不得作为正式装配依赖。
+项目根目录的 SGM_BUILD_APP 装配 A 的运行时和 B/C 的公开工厂及菜单。A 先创建基础模块，再将合同引用交给 B/C。B/C 服务销毁后，A 的基础模块才释放。三模块版本需要 B/C 的具体服务与菜单实现才能链接运行。
