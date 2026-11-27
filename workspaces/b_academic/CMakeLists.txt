@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.13)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(sgm_academic_workspace LANGUAGES CXX)
-    file(MAKE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
     enable_testing()
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/SGMWorkspace.cmake")
