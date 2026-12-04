@@ -272,6 +272,16 @@ public:
         }
 
         Principal principal = principalResult.value;
+        Status listPermission = access_.check(
+            token, Operation::ReadStudent, ResourceScope()
+        );
+        if (!listPermission.ok()) {
+            return resultFailureWithAudit<std::vector<Student> >(
+                audit_, &principal, &state, "student.search", "",
+                listPermission.code, listPermission.message
+            );
+        }
+
         // 指定班级时，先检查班级是否存在
         if (!query.classId.empty()) {
 
@@ -546,6 +556,19 @@ public:
             );
         }
 
+        std::vector<Id> studentIds;
+        studentIds.reserve(students.size());
+        for (const Student& student : students) {
+            studentIds.push_back(student.studentId);
+        }
+        Status validation = detail::validateUniqueIds(studentIds, "studentIds");
+        if (!validation.ok()) {
+            return failureWithAudit(
+                audit_, &principal, NULL, "student.create", "",
+                validation.code, validation.message
+            );
+        }
+
         Result<DatabaseState> snapshot = store_.snapshot();
 
         if (!snapshot.ok()) {
@@ -563,7 +586,7 @@ public:
         }
 
         // 检查 ID 唯一性和所有数据关联
-        Status validation = detail::validateDatabaseState(nextState);
+        validation = detail::validateDatabaseState(nextState);
 
         if (!validation.ok()) {
             return failureWithAudit(
@@ -986,6 +1009,16 @@ Status deleteStudents(
         }
 
         Principal principal = principalResult.value;
+        Status listPermission = access_.check(
+            token, Operation::ReadClasses, ResourceScope()
+        );
+        if (!listPermission.ok()) {
+            return resultFailureWithAudit<std::vector<ClassInfo> >(
+                audit_, &principal, &state, "class.list", "",
+                listPermission.code, listPermission.message
+            );
+        }
+
         std::vector<ClassInfo> result;
 
         for (const ClassInfo& item : state.classes) {
@@ -1087,11 +1120,9 @@ Status deleteStudents(
             );
         }
 
-        ResourceScope scope;
-        scope.classId = classInfo.classId;
-
+        // 新增班级还未入库。先检查管理员权限，再在快照中验证班级。
         Status permission = access_.check(
-            token, Operation::ManageClasses, scope
+            token, Operation::ManageClasses, ResourceScope()
         );
 
         if (!permission.ok()) {
@@ -1870,7 +1901,7 @@ Status deleteStudents(
 
     // ==================== 教师管理 ====================
 
-    // 查询教师：目前仅管理员可以查看教师列表
+    // 管理员查看全部，教师查看本人，学生查看本班班主任
     Result<std::vector<Teacher> > listTeachers(
         const SessionToken& token
     ) override {
@@ -1898,125 +1929,60 @@ Status deleteStudents(
 
         Principal principal = principalResult.value;
 
-        // 管理员可以查看全部教师
-        if (principal.role == Role::Admin) {
-            Status permission = access_.check(
-                token, Operation::ReadTeachers, ResourceScope()
+        Status permission = access_.check(
+            token, Operation::ReadTeachers, ResourceScope()
+        );
+        if (!permission.ok()) {
+            return resultFailureWithAudit<std::vector<Teacher> >(
+                audit_, &principal, &state, "teacher.list", "",
+                permission.code, permission.message
             );
+        }
 
-            if (!permission.ok()) {
+        Id teacherId;
+        if (principal.role == Role::Teacher) {
+            teacherId = principal.teacherId;
+        } else if (principal.role == Role::Student) {
+            auto student = findStudent(state, principal.studentId);
+            if (student == state.students.end() || student->classId.empty()) {
                 return resultFailureWithAudit<std::vector<Teacher> >(
                     audit_, &principal, &state, "teacher.list", "",
-                    permission.code, permission.message
+                    ErrorCode::PermissionDenied,
+                    "No accessible class for this account"
                 );
             }
-
-            Status logged = recordReadSuccess(
-                audit_, &principal, &state, "teacher.list", ""
-            );
-
-            if (!logged.ok()) {
-                return Result<std::vector<Teacher> >::failure(
-                    logged.code, logged.message
-                );
-            }
-
-            return Result<std::vector<Teacher> >::success(state.teachers);
-        }
-
-        // 根据身份确定允许查看的班级
-        std::vector<Id> targetClassIds;
-
-        if (principal.role == Role::Teacher) {
-            for (const ClassInfo& classInfo : state.classes) {
-                if (classInfo.teacherId == principal.teacherId) {
-                    targetClassIds.push_back(classInfo.classId);
-                }
-            }
-        }
-        else if (principal.role == Role::Student) {
-            std::vector<Student>::const_iterator student =
-                std::find_if(
-                    state.students.begin(),
-                    state.students.end(),
-                    [&principal](const Student& item) {
-                        return item.studentId == principal.studentId;
-                    }
-                );
-
-            if (student != state.students.end()) {
-                targetClassIds.push_back(student->classId);
-            }
-        }
-        else {
-            return resultFailureWithAudit<std::vector<Teacher> >(
-                audit_, &principal, &state, "teacher.list", "",
-                ErrorCode::PermissionDenied,
-                "Permission denied"
-            );
-        }
-
-        if (targetClassIds.empty()) {
-            return resultFailureWithAudit<std::vector<Teacher> >(
-                audit_, &principal, &state, "teacher.list", "",
-                ErrorCode::PermissionDenied,
-                "No accessible class for this account"
-            );
-        }
-
-        // 逐个检查班级读取权限，并确定对应教师
-        std::vector<Id> targetTeacherIds;
-
-        for (const Id& classId : targetClassIds) {
             ResourceScope scope;
-            scope.classId = classId;
-
-            Status permission = access_.check(
-                token, Operation::ReadTeachers, scope
-            );
-
+            scope.classId = student->classId;
+            permission = access_.check(token, Operation::ReadTeachers, scope);
             if (!permission.ok()) {
                 return resultFailureWithAudit<std::vector<Teacher> >(
-                    audit_, &principal, &state, "teacher.list", classId,
+                    audit_, &principal, &state, "teacher.list", scope.classId,
                     permission.code, permission.message
                 );
             }
 
-            std::vector<ClassInfo>::const_iterator classIt =
-                std::find_if(
-                    state.classes.begin(),
-                    state.classes.end(),
-                    [&classId](const ClassInfo& item) {
-                        return item.classId == classId;
-                    }
-                );
-
-            if (classIt != state.classes.end() &&
-                !classIt->teacherId.empty() &&
-                std::find(
-                    targetTeacherIds.begin(),
-                    targetTeacherIds.end(),
-                    classIt->teacherId
-                ) == targetTeacherIds.end()) {
-                targetTeacherIds.push_back(classIt->teacherId);
+            auto classIt = std::find_if(
+                state.classes.begin(), state.classes.end(),
+                [&scope](const ClassInfo& item) {
+                    return item.classId == scope.classId;
+                }
+            );
+            if (classIt != state.classes.end()) {
+                teacherId = classIt->teacherId;
             }
         }
 
         std::vector<Teacher> result;
 
         for (const Teacher& teacher : state.teachers) {
-            if (std::find(
-                    targetTeacherIds.begin(),
-                    targetTeacherIds.end(),
-                    teacher.teacherId
-                ) != targetTeacherIds.end()) {
+            if (principal.role == Role::Admin ||
+                (!teacherId.empty() && teacher.teacherId == teacherId)) {
                 result.push_back(teacher);
             }
         }
 
         Status logged = recordReadSuccess(
-            audit_, &principal, &state, "teacher.list",
-            targetTeacherIds.empty() ? "" : targetTeacherIds[0]
+            audit_, &principal, &state, "teacher.list", teacherId
         );
 
         if (!logged.ok()) {
@@ -2504,7 +2470,7 @@ Status deleteStudents(
                 return failureWithAudit(
                     audit_, &principal, &snapshot.value,
                     "grade.upsert", input.studentId,
-                    ErrorCode::AlreadyExists,
+                    ErrorCode::InvalidArgument,
                     "Duplicate student-course key in batch"
                 );
             }
@@ -2761,7 +2727,7 @@ Status deleteStudents(
                 return failureWithAudit(
                     audit_, &principal, &snapshot.value,
                     "grade.delete", key.studentId,
-                    ErrorCode::AlreadyExists,
+                    ErrorCode::InvalidArgument,
                     "Duplicate grade key in deletion batch"
                 );
             }
@@ -2930,6 +2896,13 @@ Status deleteStudents(
 
             return result;
         };
+
+        Status permission = access_.check(
+            token, Operation::ImportGrades, ResourceScope()
+        );
+        if (!permission.ok()) {
+            return failImport(0, permission.code, permission.message, inputPath);
+        }
 
         // 只有管理员和教师可以导入
         if (principal.role != Role::Admin &&
@@ -3306,7 +3279,7 @@ Status deleteStudents(
             if (!uniqueKeys.insert(key).second) {
                 return failImport(
                     lineNumber,
-                    ErrorCode::AlreadyExists,
+                    ErrorCode::InvalidArgument,
                     "Duplicate student/course key in import file",
                     fields[0] + "/" + fields[1]
                 );
@@ -3569,7 +3542,7 @@ Status runAcademicMenu(
         return static_cast<bool>(std::getline(std::cin, value));
     };
 
-    // 解析数字，拒绝多余字符
+    // 输入错误时重试，只有输入结束才退出。
     auto readDouble = [&](
         const std::string& prompt,
         double& value
@@ -3577,20 +3550,29 @@ Status runAcademicMenu(
 
         std::string input;
 
-        if (!readLine(prompt, input)) {
+        while (readLine(prompt, input)) {
+            std::istringstream stream(input);
+            if ((stream >> value) && std::isfinite(value)) {
+                stream >> std::ws;
+                if (stream.eof()) {
+                    return true;
+                }
+            }
+            std::cout << "输入无效，请输入完整的数字。\n";
+        }
+        return false;
+    };
+
+    auto confirmDelete = [&](const std::string& target) -> bool {
+        std::string answer;
+        if (!readLine("确认删除 " + target + "？（y/N）：", answer)) {
             return false;
         }
-
-        std::istringstream stream(input);
-
-        stream >> value;
-
-        if (stream.fail()) {
-            return false;
+        if (answer == "y" || answer == "Y") {
+            return true;
         }
-
-        stream >> std::ws;
-        return stream.eof();
+        std::cout << "已取消删除。\n";
+        return false;
     };
 
     // 统一显示操作结果
@@ -3607,6 +3589,41 @@ Status runAcademicMenu(
                 << "\n原因：" << status.message
                 << std::endl;
         }
+    };
+
+    auto editStudent = [&](bool allowTransfer) -> bool {
+        Id id;
+        if (!readLine("输入要修改的学号：", id)) return false;
+
+        Result<Student> result = service.getStudent(token, id);
+        if (!result.ok()) {
+            showStatus(result.status);
+            return true;
+        }
+
+        Student student = result.value;
+        std::string value;
+        std::cout << "直接回车表示保留原值。\n";
+
+        if (!readLine("姓名：", value)) return false;
+        if (!value.empty()) student.name = value;
+
+        if (!readLine("性别：", value)) return false;
+        if (!value.empty()) student.gender = value;
+
+        if (allowTransfer) {
+            if (!readLine("年级：", value)) return false;
+            if (!value.empty()) student.gradeLevel = value;
+
+            if (!readLine("班级编号：", value)) return false;
+            if (!value.empty()) student.classId = value;
+        }
+
+        if (!readLine("联系方式：", value)) return false;
+        if (!value.empty()) student.contact = value;
+
+        showStatus(service.updateStudent(token, student));
+        return true;
     };
 
     // 显示学生列表
@@ -3755,6 +3772,7 @@ Status runAcademicMenu(
                 << "2. 查询学生成绩\n"
                 << "3. 录入/修改成绩\n"
                 << "4. TXT成绩批量导入\n"
+                << "5. 修改本班学生资料\n"
                 << "0. 退出菜单\n";
 
         } else {
@@ -3814,41 +3832,9 @@ Status runAcademicMenu(
             }
 
             else if (choice == "3") {
-
-                Id id;
-
-                if (!readLine("输入要修改的学号：", id)) {
+                if (!editStudent(true)) {
                     return Status::success();
                 }
-
-                Result<Student> result = service.getStudent(token, id);
-
-                if (!result.ok()) {
-                    std::cout << result.status.message << std::endl;
-                    continue;
-                }
-
-                Student student = result.value;
-                std::string value;
-
-                std::cout << "直接回车表示保留原值。\n";
-
-                if (!readLine("姓名：", value)) return Status::success();
-                if (!value.empty()) student.name = value;
-
-                if (!readLine("性别：", value)) return Status::success();
-                if (!value.empty()) student.gender = value;
-
-                if (!readLine("年级：", value)) return Status::success();
-                if (!value.empty()) student.gradeLevel = value;
-
-                if (!readLine("班级编号：", value)) return Status::success();
-                if (!value.empty()) student.classId = value;
-
-                if (!readLine("联系方式：", value)) return Status::success();
-                if (!value.empty()) student.contact = value;
-
-                showStatus(service.updateStudent(token, student));
             }
 
             else if (choice == "4") {
@@ -3858,6 +3844,7 @@ Status runAcademicMenu(
                 if (!readLine("输入要删除的学号：", id)) {
                     return Status::success();
                 }
+                if (!confirmDelete(id)) continue;
 
                 showStatus(
                     service.deleteStudents(
@@ -3925,6 +3912,7 @@ Status runAcademicMenu(
                 if (!readLine("输入要删除的班级编号：", id)) {
                     return Status::success();
                 }
+                if (!confirmDelete(id)) continue;
 
                 showStatus(
                     service.deleteClasses(
@@ -3988,6 +3976,7 @@ Status runAcademicMenu(
                 if (!readLine("输入要删除的教师编号：", id)) {
                     return Status::success();
                 }
+                if (!confirmDelete(id)) continue;
 
                 showStatus(
                     service.deleteTeachers(
@@ -4051,6 +4040,7 @@ Status runAcademicMenu(
                 if (!readLine("输入要删除的课程编号：", id)) {
                     return Status::success();
                 }
+                if (!confirmDelete(id)) continue;
 
                 showStatus(
                     service.deleteCourses(
@@ -4099,6 +4089,7 @@ Status runAcademicMenu(
                     !readLine("课程编号：", key.courseId)) {
                     return Status::success();
                 }
+                if (!confirmDelete(key.studentId + " / " + key.courseId)) continue;
 
                 showStatus(
                     service.deleteGrades(
@@ -4145,15 +4136,12 @@ Status runAcademicMenu(
         else if (displayPrincipal.role == Role::Teacher) {
 
             if (choice == "1") {
-
-                std::string classId;
-
-                if (!readLine("输入班级编号：", classId)) {
+                StudentQuery query;
+                if (!readLine("输入班级编号（留空表示所有所辖班级）：",
+                              query.classId) ||
+                    !readLine("输入姓名或学号关键词（可留空）：", query.keyword)) {
                     return Status::success();
                 }
-
-                StudentQuery query;
-                query.classId = classId;
 
                 showStudents(service.searchStudents(token, query));
             }
@@ -4212,6 +4200,12 @@ Status runAcademicMenu(
                 showImportResult(
                     service.importGrades(token, path, importMode)
                 );
+            }
+
+            else if (choice == "5") {
+                if (!editStudent(false)) {
+                    return Status::success();
+                }
             }
 
             else {

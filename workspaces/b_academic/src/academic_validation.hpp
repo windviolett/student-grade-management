@@ -15,7 +15,8 @@ Status validateId(const Id& id, const std::string& fieldName);
 
 Status validateUniqueIds(
     const std::vector<Id>& ids,
-    const std::string& fieldName
+    const std::string& fieldName,
+    ErrorCode duplicateCode = ErrorCode::InvalidArgument
 );
 
 // 检查整个数据库中的 ID、唯一性和数据关联

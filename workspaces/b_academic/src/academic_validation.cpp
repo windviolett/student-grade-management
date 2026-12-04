@@ -45,7 +45,8 @@ Status validateId(const Id& id, const std::string& fieldName) {
 // 检查 ID 格式和唯一性
 Status validateUniqueIds(
     const std::vector<Id>& ids,
-    const std::string& fieldName
+    const std::string& fieldName,
+    ErrorCode duplicateCode
 ) {
     std::set<Id> seen;
 
@@ -56,7 +57,7 @@ Status validateUniqueIds(
 
         if (!seen.insert(id).second) {
             return Status::failure(
-                ErrorCode::AlreadyExists,
+                duplicateCode,
                 fieldName + " contains duplicate ID: " + id
             );
         }
@@ -88,16 +89,16 @@ Status validateDatabaseState(const DatabaseState& state) {
     // 检查四类 ID 的格式和唯一性
     Status status;
 
-    status = validateUniqueIds(studentIds, "studentId");
+    status = validateUniqueIds(studentIds, "studentId", ErrorCode::AlreadyExists);
     if (!status.ok()) return status;
 
-    status = validateUniqueIds(teacherIds, "teacherId");
+    status = validateUniqueIds(teacherIds, "teacherId", ErrorCode::AlreadyExists);
     if (!status.ok()) return status;
 
-    status = validateUniqueIds(classIds, "classId");
+    status = validateUniqueIds(classIds, "classId", ErrorCode::AlreadyExists);
     if (!status.ok()) return status;
 
-    status = validateUniqueIds(courseIds, "courseId");
+    status = validateUniqueIds(courseIds, "courseId", ErrorCode::AlreadyExists);
     if (!status.ok()) return status;
 
     // 建立 ID 集合，方便检查关联关系
@@ -138,7 +139,9 @@ Status validateDatabaseState(const DatabaseState& state) {
             );
         }
 
-        status = validateUniqueIds(classInfo.courseIds, "class.courseIds");
+        status = validateUniqueIds(
+            classInfo.courseIds, "class.courseIds", ErrorCode::AlreadyExists
+        );
         if (!status.ok()) return status;
 
         for (const Id& courseId : classInfo.courseIds) {

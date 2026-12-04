@@ -1,6 +1,7 @@
 
 #include "sgm/academic/module.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -68,6 +69,8 @@ public:
 
 class FakeAccess : public IAccessControl {
 public:
+    explicit FakeAccess(const FakeStore& store) : store_(store) {}
+
     std::map<std::string, Principal> principals;
 
     // 教师负责的班级
@@ -106,9 +109,30 @@ public:
         }
 
         Principal p = result.value;
+        if (p.mustChangePassword) {
+            return Status::failure(
+                ErrorCode::PasswordChangeRequired, "Change the initial password first"
+            );
+        }
+
+        // A 会在检查带班级范围的请求时先解析班级。
+        if (operation == Operation::ManageClasses && !scope.classId.empty() &&
+            std::none_of(store_.data.classes.begin(), store_.data.classes.end(),
+                         [&scope](const ClassInfo& group) {
+                             return group.classId == scope.classId;
+                         })) {
+            return Status::failure(ErrorCode::NotFound, "Class does not exist");
+        }
 
         // 管理员可以执行本测试涉及的全部操作
         if (p.role == Role::Admin) {
+            return Status::success();
+        }
+
+        if (scope.classId.empty() && scope.studentId.empty() && scope.accountId.empty() &&
+            (operation == Operation::ReadStudent || operation == Operation::ReadClasses ||
+             operation == Operation::ReadTeachers ||
+             (operation == Operation::ImportGrades && p.role == Role::Teacher))) {
             return Status::success();
         }
 
@@ -272,6 +296,9 @@ if (operation == Operation::ReadCourses &&
             "Permission denied"
         );
     }
+
+private:
+    const FakeStore& store_;
 };
 
 // ==================== 模拟审计系统 ====================
@@ -309,7 +336,7 @@ struct Fixture {
 
     std::unique_ptr<IAcademicService> service;
 
-    Fixture() {
+    Fixture() : access(store) {
 
         // 两名教师
         Teacher t1;
@@ -437,6 +464,11 @@ void testDuplicateStudent() {
 
     check("Duplicate student ID rejected",
           result.code == ErrorCode::AlreadyExists);
+
+    s.studentId = "S003";
+    Status duplicateBatch = f.service->createStudents("admin", {s, s});
+    check("Duplicate ID within student creation batch returns InvalidArgument",
+          duplicateBatch.code == ErrorCode::InvalidArgument);
 
     check("Duplicate creation changes no data",
           f.store.data.students.size() == 2 &&
@@ -813,6 +845,10 @@ void testDeleteClassBatchAtomic() {
     check("Invalid class deletion batch rejected",
           result.code == ErrorCode::NotFound);
 
+    Status duplicate = f.service->deleteClasses("admin", {"C03", "C03"});
+    check("Repeated class ID in deletion batch returns InvalidArgument",
+          duplicate.code == ErrorCode::InvalidArgument);
+
     check("Failed batch changes no class data",
           f.store.data.classes.size() == 3 &&
           f.store.commitCount == 1);
@@ -862,6 +898,32 @@ void testTeacherList() {
           otherStudentResult.ok() &&
           otherStudentResult.value.size() == 1 &&
           otherStudentResult.value[0].teacherId == "T002");
+
+    f.store.data.classes.clear();
+    f.access.teacherClasses.clear();
+    auto unassigned = f.service->listTeachers("teacher1");
+    check("Unassigned teacher lists own teacher record",
+          unassigned.ok() && unassigned.value.size() == 1 &&
+          unassigned.value[0].teacherId == "T001");
+}
+
+void testInitialPasswordRequired() {
+    Fixture f;
+    f.access.principals["teacher1"].mustChangePassword = true;
+    f.store.data.students.clear();
+    f.store.data.classes.clear();
+
+    auto students = f.service->searchStudents("teacher1", StudentQuery());
+    auto classes = f.service->listClasses("teacher1");
+    auto teachers = f.service->listTeachers("teacher1");
+    auto imported = f.service->importGrades("teacher1", "", ImportMode::InsertOnly);
+    check("Initial password must change even when academic lists are empty",
+          students.status.code == ErrorCode::PasswordChangeRequired &&
+          classes.status.code == ErrorCode::PasswordChangeRequired &&
+          teachers.status.code == ErrorCode::PasswordChangeRequired);
+    check("Initial password must change before validating import input",
+          imported.status.code == ErrorCode::PasswordChangeRequired &&
+          !imported.value.committed && f.store.commitCount == 0);
 }
 
 // 测试新增和修改教师
@@ -1502,6 +1564,10 @@ void testGradeBatchAtomic() {
     check("Cross-class grade batch rejected",
           !result.ok());
 
+    Status duplicate = f.service->upsertGrades("teacher1", {batch[0], batch[0]});
+    check("Repeated grade key in upsert batch returns InvalidArgument",
+          duplicate.code == ErrorCode::InvalidArgument);
+
     check("Failed grade batch changes no data",
           f.store.data.grades.size() == 1 &&
           f.store.data.grades[0].scoreHundredths == 7500 &&
@@ -1557,6 +1623,10 @@ void testDeleteGrades() {
 
     check("Invalid grade deletion batch rejected",
           !failedBatch.ok());
+
+    Status duplicate = f.service->deleteGrades("admin", {firstKey, firstKey});
+    check("Repeated grade key in deletion batch returns InvalidArgument",
+          duplicate.code == ErrorCode::InvalidArgument);
 
     check("Failed deletion batch changes no data",
           f.store.data.grades.size() == 2 &&
@@ -1754,7 +1824,7 @@ void testImportModes() {
         );
 
     check("InsertOnly rejects existing grades",
-          !duplicate.ok() &&
+          duplicate.status.code == ErrorCode::AlreadyExists &&
           !duplicate.value.issues.empty() &&
           duplicate.value.issues[0].line == 3);
 
@@ -1886,11 +1956,12 @@ void testImportDuplicateRows() {
             );
 
         check("Duplicate rows in file rejected",
-              !result.ok());
+              result.status.code == ErrorCode::InvalidArgument);
 
         check("Duplicate row reports line four",
               !result.value.issues.empty() &&
-              result.value.issues[0].line == 4);
+              result.value.issues[0].line == 4 &&
+              result.value.issues[0].code == ErrorCode::InvalidArgument);
 
         check("Duplicate file imports no grades",
               f.store.data.grades.empty() &&
@@ -1997,7 +2068,10 @@ void testTeacherMenuWritesGrade() {
     Fixture f;
 
     std::istringstream input(
-        "3\nS001\nCPP\n88.50\n0\n"
+        "3\nS001\nCPP\n-1\n"
+        "3\nS001\nCPP\n100.01\n"
+        "3\nS001\nCPP\n99.999\n"
+        "3\nS001\nCPP\nNaN\ninf\n85abc\n88.50\n0\n"
     );
     std::ostringstream output;
 
@@ -2013,11 +2087,75 @@ void testTeacherMenuWritesGrade() {
     std::cin.rdbuf(oldCin);
     std::cout.rdbuf(oldCout);
 
-    check("Teacher writes grade through menu",
+    check("Teacher corrects invalid scores and writes a grade through menu",
           result.ok() &&
+          output.str().find("输入无效") != std::string::npos &&
+          output.str().find("已退出") != std::string::npos &&
+          f.store.commitCount == 1 &&
           f.store.data.grades.size() == 1 &&
           f.store.data.grades[0].studentId == "S001" &&
           f.store.data.grades[0].scoreHundredths == 8850);
+}
+
+void testTeacherMenuSearchesAndEditsStudent() {
+    Fixture f;
+    Student third = f.store.data.students[0];
+    third.studentId = "S003";
+    third.name = "Additional Student";
+    f.store.data.students.push_back(third);
+
+    std::istringstream input(
+        "1\n\nOne\n5\nS002\n5\nS001\nEdited One\n\n999\n0\n"
+    );
+    std::ostringstream output;
+    auto oldCin = std::cin.rdbuf(input.rdbuf());
+    auto oldCout = std::cout.rdbuf(output.rdbuf());
+    Status result = academic::runAcademicMenu(
+        *f.service, "teacher1", f.access.principals["teacher1"]
+    );
+    std::cin.rdbuf(oldCin);
+    std::cout.rdbuf(oldCout);
+
+    const auto displayed = output.str();
+    check("Teacher menu searches permitted classes by keyword",
+          displayed.find("Student One") != std::string::npos &&
+          displayed.find("Additional Student") == std::string::npos &&
+          displayed.find("Student Two") == std::string::npos);
+    check("Teacher menu edits name and contact within their class",
+          result.ok() && displayed.find("已退出") != std::string::npos &&
+          displayed.find("操作失败") != std::string::npos &&
+          f.store.commitCount == 1 &&
+          f.store.data.students[0].name == "Edited One" &&
+          f.store.data.students[0].contact == "999" &&
+          f.store.data.students[0].classId == "C01" &&
+          f.store.data.students[0].gradeLevel == "2025" &&
+          f.store.data.students[1].contact == "222");
+}
+
+void testAdminMenuConfirmsGradeDeletion() {
+    Fixture f;
+    const auto grade = makeTestGradeInput("S001", "CPP", 85.50);
+    check("Prepare grade for menu deletion test",
+          f.service->upsertGrades("admin", {grade}).ok());
+
+    std::istringstream input(
+        "16\nS001\nCPP\n\n14\nS001\n16\nS001\nCPP\ny\n0\n"
+    );
+    std::ostringstream output;
+    auto oldCin = std::cin.rdbuf(input.rdbuf());
+    auto oldCout = std::cout.rdbuf(output.rdbuf());
+    Status result = academic::runAcademicMenu(
+        *f.service, "admin", f.access.principals["admin"]
+    );
+    std::cin.rdbuf(oldCin);
+    std::cout.rdbuf(oldCout);
+
+    const auto displayed = output.str();
+    check("Blank confirmation cancels grade deletion",
+          displayed.find("已取消删除") != std::string::npos &&
+          displayed.find("85.50") != std::string::npos);
+    check("Admin menu removes the grade after explicit confirmation",
+          result.ok() && f.store.data.grades.empty() && f.store.commitCount == 2);
 }
 
 // 学生通过菜单查询本人成绩
@@ -2080,6 +2218,7 @@ int main() {
     testDeleteClass();
     testDeleteClassBatchAtomic();
     testTeacherList();
+    testInitialPasswordRequired();
     testSaveTeacher();
     testInvalidTeacher();
     testTeacherCannotManageTeachers();
@@ -2107,6 +2246,8 @@ int main() {
     testAcademicMenuEntryAndExit();
     testAdminMenuCreatesStudent();
     testTeacherMenuWritesGrade();
+    testTeacherMenuSearchesAndEditsStudent();
+    testAdminMenuConfirmsGradeDeletion();
     testStudentMenuReadsGrade();
 
 
