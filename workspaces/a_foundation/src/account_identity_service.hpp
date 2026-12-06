@@ -5,13 +5,16 @@
 
 namespace sgm { namespace foundation {
 
-// Partial implementation: account listing and enable/disable only.
-// Access control and the invalidation hook must share the SAME session state.
-// All injected dependencies must outlive this object. Single-threaded v1.
+class SessionRegistry;
+
+// Injected dependencies outlive this service. Both constructors require the
+// access policy and the invalidator to share the same session state.
 class AccountIdentityService final : public IIdentityService {
 public:
     AccountIdentityService(IDataStore& store, IAccessControl& access,
                            IAuditSink& audit, IAccountSessionInvalidator& sessions);
+    AccountIdentityService(IDataStore& store, IAccessControl& access, IAuditSink& audit,
+                           SessionRegistry& sessions, const IPasswordHasher& passwords);
     Result<std::vector<AccountInfo> > listAccounts(const SessionToken& token) override;
     Status setAccountsEnabled(const SessionToken& token,
                                const std::vector<Id>& accountIds, bool enabled) override;
@@ -32,16 +35,22 @@ private:
         Principal actor;
         std::string username;
         DatabaseState state;
+        std::size_t actorIndex = 0;
     };
     IDataStore& store_;
     IAccessControl& access_;
     IAuditSink& audit_;
     IAccountSessionInvalidator& sessions_;
+    SessionRegistry* registry_ = nullptr;
+    const IPasswordHasher* passwords_ = nullptr;
+    Status resolve(const SessionToken& token, Context& context);
     Status prepare(const SessionToken& token, Context& context);
     AuditEvent event(const Context& context, const std::string& action,
                      const std::string& target, ErrorCode outcome) const;
     Status failed(const Context& context, const std::string& action,
                    const std::string& target, const Status& reason);
+    Status commit(const Context& context, const std::string& action,
+                  const std::string& target, const std::vector<Id>& revoke);
 };
 
 } }

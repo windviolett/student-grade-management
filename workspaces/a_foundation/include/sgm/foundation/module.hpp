@@ -41,7 +41,8 @@ public:
                                    const std::string& password) = 0;
 };
 
-// Declarations only. Loading errors must fail, not silently create an empty DB.
+// Opens the single-process TXT store in dataDirectory (UTF-8 path).
+// A missing state may be initialized. Corrupt or pending files return an error.
 Result<std::unique_ptr<IFoundationModule> > openFoundation(const FoundationOptions& options);
 
 } // namespace foundation
