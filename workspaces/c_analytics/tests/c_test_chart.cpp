@@ -21,7 +21,7 @@ SGM_TEST(chart_pie_contains_bands_and_counts) {
     SGM_CHECK_CONTAINS(svg, "<svg");
     SGM_CHECK_CONTAINS(svg, "示例一班");
     SGM_CHECK_CONTAINS(svg, "C++程序设计");
-    SGM_CHECK_CONTAINS(svg, "90-100");
+    SGM_CHECK_CONTAINS(svg, "[90,100]");
     SGM_CHECK_CONTAINS(svg, "50.0%");
     SGM_CHECK_CONTAINS(svg, "</svg>");
 }
@@ -51,11 +51,11 @@ SGM_TEST(chart_bar_contains_all_bands) {
 
     const std::string svg =
         buildBarChartSvg(statistics, "示例一班", "C++程序设计", "2026-11-01T15:00:01+08:00");
-    SGM_CHECK_CONTAINS(svg, "0-59");
-    SGM_CHECK_CONTAINS(svg, "60-69");
-    SGM_CHECK_CONTAINS(svg, "70-79");
-    SGM_CHECK_CONTAINS(svg, "80-89");
-    SGM_CHECK_CONTAINS(svg, "90-100");
+    SGM_CHECK_CONTAINS(svg, "[0,60)");
+    SGM_CHECK_CONTAINS(svg, "[60,70)");
+    SGM_CHECK_CONTAINS(svg, "[70,80)");
+    SGM_CHECK_CONTAINS(svg, "[80,90)");
+    SGM_CHECK_CONTAINS(svg, "[90,100]");
     SGM_CHECK_CONTAINS(svg, "未录");
 }
 

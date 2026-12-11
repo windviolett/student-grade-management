@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace sgm {
@@ -16,8 +17,8 @@ bool byStudentId(const Student* left, const Student* right) {
 
 struct Entry {
     const Student* student;
-    int total;  // 已录成绩之和，单位为百分之一分
-    int count;  // 已录科目数
+    std::int64_t total;  // 已录成绩之和，单位为百分之一分
+    std::size_t count;
     int score;  // 单科排名使用
 };
 
@@ -25,16 +26,8 @@ bool better(const Entry& left, const Entry& right, RankMetric metric) {
     if (metric == RankMetric::Subject) {
         return left.score > right.score;
     }
-    if (metric == RankMetric::Total) {
-        return left.total > right.total;
-    }
-    if (left.count == 0 || right.count == 0) {
-        return left.count > right.count;
-    }
-    // Average：用交叉相乘比较，避免浮点相等判断带来的并列误差。
-    const long long leftScaled = static_cast<long long>(left.total) * right.count;
-    const long long rightScaled = static_cast<long long>(right.total) * left.count;
-    return leftScaled > rightScaled;
+    // 同一班级录齐的学生应修科目数相同，总分与平均分的比较顺序一致。
+    return left.total > right.total;
 }
 
 bool sameValue(const Entry& left, const Entry& right, RankMetric metric) {
@@ -159,9 +152,10 @@ StudentSummary summarizeStudent(const DatabaseState& state, const Student& stude
         return summary;
     }
 
-    double total = 0.0;
+    std::int64_t totalHundredths = 0;
+    double creditScale = 0.0;
     double weightedPoints = 0.0;
-    double creditSum = 0.0;
+    double scaledCreditSum = 0.0;
     bool creditsUsable = true;
     std::size_t required = 0;
     std::size_t recorded = 0;
@@ -182,24 +176,33 @@ StudentSummary summarizeStudent(const DatabaseState& state, const Student& stude
             score.recorded = true;
             score.score = scoreOf(*grade);
             ++recorded;
-            total += score.score;
-            weightedPoints += gpaPointForHundredths(grade->scoreHundredths) * course->credits;
-            creditSum += course->credits;
+            totalHundredths += grade->scoreHundredths;
+            if (std::isfinite(course->credits) && course->credits > 0.0) {
+                // 学分按当前最大值归一化，避免有效的大学分造成求和溢出。
+                if (course->credits > creditScale) {
+                    const double factor = creditScale / course->credits;
+                    weightedPoints *= factor;
+                    scaledCreditSum *= factor;
+                    creditScale = course->credits;
+                }
+                const double weight = course->credits / creditScale;
+                weightedPoints += gpaPointForHundredths(grade->scoreHundredths) * weight;
+                scaledCreditSum += weight;
+            } else {
+                creditsUsable = false;
+            }
         }
         summary.scores.push_back(score);
 
-        if (!(course->credits > 0.0) || course->credits > 1.0e6) {
-            creditsUsable = false;
-        }
     }
 
     summary.requiredCount = required;
     summary.recordedCount = recorded;
-    summary.total = total;
+    summary.total = static_cast<double>(totalHundredths) / 100.0;
     summary.averageAvailable = recorded > 0;
-    summary.average = recorded > 0 ? total / static_cast<double>(recorded) : 0.0;
-    summary.gpaAvailable = required > 0 && recorded == required && creditsUsable && creditSum > 0.0;
-    summary.gpa = summary.gpaAvailable ? weightedPoints / creditSum : 0.0;
+    summary.average = recorded ? summary.total / static_cast<double>(recorded) : 0.0;
+    summary.gpaAvailable = required > 0 && recorded == required && creditsUsable && scaledCreditSum > 0.0;
+    summary.gpa = summary.gpaAvailable ? weightedPoints / scaledCreditSum : 0.0;
     return summary;
 }
 
@@ -335,18 +338,15 @@ std::vector<OwnRank> ownRanks(const DatabaseState& state, const Student& student
 }
 
 std::vector<ScoreBand> scoreBands() {
+    const int boundaries[] = {0, 6000, 7000, 8000, 9000, 10000};
     std::vector<ScoreBand> bands;
-    for (int index = 0; index < 5; ++index) {
+    for (std::size_t index = 0; index < 5; ++index) {
         ScoreBand band;
-        band.lowerHundredths = index * 1000;
-        band.upperHundredths = (index + 1) * 1000;
+        band.lowerHundredths = boundaries[index];
+        band.upperHundredths = boundaries[index + 1];
         band.includeUpper = index == 4;
-        band.count = 0;
         bands.push_back(band);
     }
-    // 第一段从 0 开始，最后一段到 100 分为止。
-    bands[0].lowerHundredths = 0;
-    bands[4].upperHundredths = 10000;
     return bands;
 }
 
@@ -360,7 +360,7 @@ SubjectStatistics summarizeSubject(const DatabaseState& state, const ClassInfo& 
     const ClassContext context = buildClassContext(state, classInfo);
     statistics.studentCount = context.students.size();
 
-    int totalHundredths = 0;
+    std::int64_t totalHundredths = 0;
     int highest = 0;
     int lowest = 0;
     bool hasValue = false;
@@ -388,20 +388,12 @@ SubjectStatistics summarizeSubject(const DatabaseState& state, const ClassInfo& 
             ++statistics.failedCount;
         }
 
-        int bandIndex = 0;
-        if (grade->scoreHundredths >= 9000) {
-            bandIndex = 4;
-        } else if (grade->scoreHundredths >= 8000) {
-            bandIndex = 3;
-        } else if (grade->scoreHundredths >= 7000) {
-            bandIndex = 2;
-        } else if (grade->scoreHundredths >= 6000) {
-            bandIndex = 1;
+        std::size_t bandIndex = 0;
+        while (!statistics.bands[bandIndex].includeUpper &&
+               grade->scoreHundredths >= statistics.bands[bandIndex].upperHundredths) {
+            ++bandIndex;
         }
-        if (grade->scoreHundredths < 0) {
-            bandIndex = 0;
-        }
-        ++statistics.bands[static_cast<std::size_t>(bandIndex)].count;
+        ++statistics.bands[bandIndex].count;
     }
 
     statistics.valuesAvailable = statistics.recordedCount > 0;

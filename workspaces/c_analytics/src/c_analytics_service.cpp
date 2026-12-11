@@ -1,10 +1,7 @@
-#include "sgm/analysis/c_module.hpp"
+#include "sgm/analysis/module.hpp"
 
 #include "sgm/analysis/detail/c_compute.hpp"
-#include "sgm/analysis/detail/c_report.hpp"
 #include "sgm/analysis/detail/c_service_context.hpp"
-#include "sgm/analysis/detail/c_svg_chart.hpp"
-#include "sgm/analysis/detail/c_text_util.hpp"
 
 namespace sgm {
 namespace analysis {
@@ -12,19 +9,20 @@ namespace {
 
 class AnalyticsService : public IAnalyticsService {
 public:
-    explicit AnalyticsService(const AnalyticsDependencies& dependencies) : dependencies_(dependencies) {}
+    AnalyticsService(IDataStore& store, IAccessControl& access, IAuditSink& audit)
+        : store_(store), access_(access), audit_(audit) {}
 
-    Result<StudentSummary> summarizeStudent(const SessionToken& token, const Id& studentId) {
-        detail::ServiceContext context(dependencies_.store, dependencies_.access, dependencies_.audit);
+    Result<StudentSummary> summarizeStudent(const SessionToken& token, const Id& studentId) override {
+        detail::ServiceContext context(store_, access_, audit_);
         context.setAction("analytics.summary", studentId);
 
         const Status begin = context.begin(token);
         if (!begin.ok()) {
             return Result<StudentSummary>::failure(begin.code, begin.message);
         }
-        if (context.principal().mustChangePassword) {
-            const Status denied = context.fail(ErrorCode::PasswordChangeRequired, "初始或重置密码尚未修改");
-            return Result<StudentSummary>::failure(denied.code, denied.message);
+        if (studentId.empty()) {
+            const Status invalid = context.fail(ErrorCode::InvalidArgument, "学号不能为空");
+            return Result<StudentSummary>::failure(invalid.code, invalid.message);
         }
 
         ResourceScope scope;
@@ -52,17 +50,17 @@ public:
         return Result<StudentSummary>::success(summary);
     }
 
-    Result<std::vector<OwnRank> > studentRanks(const SessionToken& token, const Id& studentId) {
-        detail::ServiceContext context(dependencies_.store, dependencies_.access, dependencies_.audit);
+    Result<std::vector<OwnRank> > studentRanks(const SessionToken& token, const Id& studentId) override {
+        detail::ServiceContext context(store_, access_, audit_);
         context.setAction("analytics.rank", studentId);
 
         const Status begin = context.begin(token);
         if (!begin.ok()) {
             return Result<std::vector<OwnRank> >::failure(begin.code, begin.message);
         }
-        if (context.principal().mustChangePassword) {
-            const Status denied = context.fail(ErrorCode::PasswordChangeRequired, "初始或重置密码尚未修改");
-            return Result<std::vector<OwnRank> >::failure(denied.code, denied.message);
+        if (studentId.empty()) {
+            const Status invalid = context.fail(ErrorCode::InvalidArgument, "学号不能为空");
+            return Result<std::vector<OwnRank> >::failure(invalid.code, invalid.message);
         }
 
         ResourceScope scope;
@@ -90,19 +88,14 @@ public:
         return Result<std::vector<OwnRank> >::success(ranks);
     }
 
-    Result<std::vector<RankRow> > rankClass(const SessionToken& token, const RankQuery& query) {
-        detail::ServiceContext context(dependencies_.store, dependencies_.access, dependencies_.audit);
+    Result<std::vector<RankRow> > rankClass(const SessionToken& token, const RankQuery& query) override {
+        detail::ServiceContext context(store_, access_, audit_);
         context.setAction("analytics.rank", query.classId);
 
         const Status begin = context.begin(token);
         if (!begin.ok()) {
             return Result<std::vector<RankRow> >::failure(begin.code, begin.message);
         }
-        if (context.principal().mustChangePassword) {
-            const Status denied = context.fail(ErrorCode::PasswordChangeRequired, "初始或重置密码尚未修改");
-            return Result<std::vector<RankRow> >::failure(denied.code, denied.message);
-        }
-
         if (query.classId.empty()) {
             const Status invalid = context.fail(ErrorCode::InvalidArgument, "班级不能为空");
             return Result<std::vector<RankRow> >::failure(invalid.code, invalid.message);
@@ -151,19 +144,14 @@ public:
     }
 
     Result<SubjectStatistics> summarizeSubject(const SessionToken& token, const Id& classId,
-                                               const Id& courseId) {
-        detail::ServiceContext context(dependencies_.store, dependencies_.access, dependencies_.audit);
+                                               const Id& courseId) override {
+        detail::ServiceContext context(store_, access_, audit_);
         context.setAction("analytics.statistics", classId + "/" + courseId);
 
         const Status begin = context.begin(token);
         if (!begin.ok()) {
             return Result<SubjectStatistics>::failure(begin.code, begin.message);
         }
-        if (context.principal().mustChangePassword) {
-            const Status denied = context.fail(ErrorCode::PasswordChangeRequired, "初始或重置密码尚未修改");
-            return Result<SubjectStatistics>::failure(denied.code, denied.message);
-        }
-
         if (classId.empty() || courseId.empty()) {
             const Status invalid = context.fail(ErrorCode::InvalidArgument, "班级和科目都不能为空");
             return Result<SubjectStatistics>::failure(invalid.code, invalid.message);
@@ -200,13 +188,16 @@ public:
     }
 
 private:
-    AnalyticsDependencies dependencies_;
+    IDataStore& store_;
+    IAccessControl& access_;
+    IAuditSink& audit_;
 };
 
 }  // namespace
 
-std::unique_ptr<IAnalyticsService> createAnalyticsService(const AnalyticsDependencies& dependencies) {
-    return std::unique_ptr<IAnalyticsService>(new AnalyticsService(dependencies));
+std::unique_ptr<IAnalyticsService> createAnalyticsService(
+    IDataStore& store, IAccessControl& access, IAuditSink& audit) {
+    return std::unique_ptr<IAnalyticsService>(new AnalyticsService(store, access, audit));
 }
 
 }  // namespace analysis

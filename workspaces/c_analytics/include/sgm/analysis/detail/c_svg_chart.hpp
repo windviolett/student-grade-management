@@ -16,8 +16,6 @@ std::string buildPieChartSvg(const SubjectStatistics& statistics, const std::str
 std::string buildBarChartSvg(const SubjectStatistics& statistics, const std::string& className,
                              const std::string& courseName, const std::string& generatedAt);
 
-std::string bandLabel(std::size_t index);
-
 }  // namespace detail
 }  // namespace analysis
 }  // namespace sgm

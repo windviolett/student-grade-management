@@ -100,6 +100,7 @@ ReportText buildStudentGradesReport(const DatabaseState& state, const Student& s
     lines.push_back(metaLine("gpa_policy", "project_linear_4_v1"));
     lines.push_back(metaLine("score_scope", courseFilter.empty() ? "all_required_courses"
                                                                  : "course:" + courseFilter));
+    lines.push_back(metaLine("summary_scope", "all_required_courses"));
     lines.push_back(columnsLine({"course_id", "course_name", "credits", "recorded", "score"}));
 
     for (std::size_t index = 0; index < summary.scores.size(); ++index) {
@@ -272,6 +273,12 @@ ReportText buildStatisticsReport(const DatabaseState& state, const ClassInfo& cl
     if (!courseFilter.empty()) {
         lines.push_back(metaLine("course_id", courseFilter));
     }
+    std::string ranges;
+    for (const ScoreBand& band : scoreBands()) {
+        if (!ranges.empty()) ranges += ' ';
+        ranges += bandLabel(band);
+    }
+    lines.push_back(metaLine("band_ranges", ranges));
     lines.push_back(columnsLine({"class_id", "course_id", "student_count", "recorded_count",
                                  "missing_count", "average", "highest", "lowest", "passed_count",
                                  "failed_count", "pass_rate", "band_0_59", "band_60_69", "band_70_79",
@@ -326,12 +333,18 @@ ReportText buildAuditReport(const std::vector<AuditRecord>& records, const Audit
                                  "actor_username", "actor_role", "action", "target", "detail",
                                  "outcome"}));
 
-    for (std::size_t index = 0; index < records.size(); ++index) {
-        const AuditRecord& record = records[index];
-        const AuditEvent& event = record.event;
+    std::vector<const AuditRecord*> ordered;
+    ordered.reserve(records.size());
+    for (const AuditRecord& record : records) ordered.push_back(&record);
+    std::sort(ordered.begin(), ordered.end(), [](const AuditRecord* first, const AuditRecord* second) {
+        if (first->occurredAt != second->occurredAt) return first->occurredAt < second->occurredAt;
+        return first->logId < second->logId;
+    });
+    for (const AuditRecord* record : ordered) {
+        const AuditEvent& event = record->event;
         std::vector<std::string> cells;
-        cells.push_back(record.logId);
-        cells.push_back(record.occurredAt);
+        cells.push_back(record->logId);
+        cells.push_back(record->occurredAt);
         cells.push_back(event.actorKnown ? "1" : "0");
         cells.push_back(event.actorAccountId);
         cells.push_back(event.actorUsername);
@@ -364,10 +377,9 @@ SavedFile saveReportFile(const std::string& directory, const std::string& typeNa
         name << typeName << '_' << sanitizeFileToken(scopeId) << '_' << stamp << '_' << std::setw(3)
              << std::setfill('0') << sequence << '.' << extension;
         const std::string path = joinPath(directory, name.str());
-        if (fileExists(path)) {
-            continue;
-        }
-        if (!writeTextFile(path, content, error)) {
+        const FileWriteResult written = writeNewTextFile(path, content, error);
+        if (written == FileWriteResult::Occupied) continue;
+        if (written == FileWriteResult::Failed) {
             saved.error = error;
             return saved;
         }

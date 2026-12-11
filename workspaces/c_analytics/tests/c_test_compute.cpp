@@ -1,5 +1,6 @@
 #include "c_test_framework.hpp"
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,12 @@ SGM_TEST(gpa_weighted_by_credits) {
     const StudentSummary summary = summarizeStudent(state, *student);
     SGM_CHECK(summary.gpaAvailable);
     SGM_CHECK_NEAR(summary.gpa, (4.0 * 2.0 + 3.0 * 1.0) / 3.0, 1e-9);
+
+    state.courses[0].credits = std::numeric_limits<double>::max();
+    state.courses[1].credits = std::numeric_limits<double>::max();
+    const StudentSummary largeWeights = summarizeStudent(state, *student);
+    SGM_CHECK(largeWeights.gpaAvailable);
+    SGM_CHECK_NEAR(largeWeights.gpa, 3.5, 1e-9);
 }
 
 SGM_TEST(ranking_total_ties) {
@@ -250,10 +257,12 @@ SGM_TEST(statistics_band_boundaries) {
 
     const SubjectStatistics statistics = summarizeSubject(state, state.classes[0], state.courses[0]);
     SGM_CHECK_EQ(statistics.recordedCount, std::size_t(10));
-    for (std::size_t index = 0; index < statistics.bands.size(); ++index) {
+    const int boundaries[] = {0, 6000, 7000, 8000, 9000, 10000};
+    SGM_CHECK_EQ(statistics.bands.size(), std::size_t(5));
+    for (std::size_t index = 0; index < statistics.bands.size() && index < 5; ++index) {
         SGM_CHECK_EQ(statistics.bands[index].count, std::size_t(2));
+        SGM_CHECK_EQ(statistics.bands[index].lowerHundredths, boundaries[index]);
+        SGM_CHECK_EQ(statistics.bands[index].upperHundredths, boundaries[index + 1]);
+        SGM_CHECK_EQ(statistics.bands[index].includeUpper, index == 4);
     }
-    SGM_CHECK_EQ(statistics.bands[0].lowerHundredths, 0);
-    SGM_CHECK_EQ(statistics.bands[4].upperHundredths, 10000);
-    SGM_CHECK(statistics.bands[4].includeUpper);
 }

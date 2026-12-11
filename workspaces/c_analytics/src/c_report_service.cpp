@@ -1,6 +1,5 @@
-#include "sgm/analysis/c_module.hpp"
+#include "sgm/analysis/module.hpp"
 
-#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -32,6 +31,16 @@ std::string requestScope(const ExportRequest& request) {
 Status validateRequest(const ExportRequest& request) {
     if (request.outputDirectory.empty()) {
         return Status::failure(ErrorCode::InvalidArgument, "输出目录不能为空");
+    }
+    if (request.kind != ReportKind::Ranking &&
+        (request.rankMetric != RankMetric::Total || request.order != SortOrder::Descending)) {
+        return Status::failure(ErrorCode::InvalidArgument, "只有排名报表可以设置排名指标和排序方向");
+    }
+    const AuditQuery& audit = request.auditQuery;
+    if (request.kind != ReportKind::Audit &&
+        (!audit.actorAccountId.empty() || !audit.action.empty() || !audit.fromInclusive.empty() ||
+         !audit.toExclusive.empty() || !audit.keyword.empty())) {
+        return Status::failure(ErrorCode::InvalidArgument, "只有日志报表可以设置日志筛选条件");
     }
     switch (request.kind) {
         case ReportKind::StudentGrades:
@@ -79,26 +88,25 @@ Status validateRequest(const ExportRequest& request) {
                 return Status::failure(ErrorCode::InvalidArgument, "日志导出不能指定业务 ID");
             }
             break;
+        default:
+            return Status::failure(ErrorCode::InvalidArgument, "未知报表类型");
     }
     return Status::success();
 }
 
 class ReportService : public IReportService {
 public:
-    explicit ReportService(const AnalyticsDependencies& dependencies) : dependencies_(dependencies) {}
+    ReportService(IDataStore& store, IAccessControl& access, IAuditService& auditQuery, IAuditSink& auditSink)
+        : store_(store), access_(access), auditQuery_(auditQuery), auditSink_(auditSink) {}
 
-    Result<ExportReceipt> exportTxt(const SessionToken& token, const ExportRequest& request) {
-        detail::ServiceContext context(dependencies_.store, dependencies_.access, dependencies_.audit);
+    Result<ExportReceipt> exportTxt(const SessionToken& token, const ExportRequest& request) override {
+        detail::ServiceContext context(store_, access_, auditSink_);
         context.setAction("report.export", requestScope(request));
 
         const Status begin = context.begin(token);
         if (!begin.ok()) {
             return receiptFailure(begin);
         }
-        if (context.principal().mustChangePassword) {
-            return receiptFailure(context.fail(ErrorCode::PasswordChangeRequired, "初始或重置密码尚未修改"));
-        }
-
         const Status valid = validateRequest(request);
         if (!valid.ok()) {
             return receiptFailure(context.fail(valid.code, valid.message));
@@ -115,7 +123,9 @@ public:
         ResourceScope scope;
         if (request.kind == ReportKind::StudentGrades) {
             scope.studentId = request.studentId;
-        } else if (request.kind != ReportKind::Audit) {
+        } else if (request.kind == ReportKind::Audit) {
+            scope.accountId = request.auditQuery.actorAccountId;
+        } else {
             scope.classId = request.classId;
         }
 
@@ -126,7 +136,7 @@ public:
 
         const DatabaseState& state = context.state();
         const std::string generatedAt = detail::nowTimestamp();
-        const std::string stamp = detail::nowFileStamp();
+        const std::string stamp = detail::fileStamp(generatedAt);
 
         detail::ReportText text;
         std::string category;
@@ -156,19 +166,17 @@ public:
             typeName = "student_grades";
             fileScope = request.studentId;
         } else if (request.kind == ReportKind::Audit) {
-            if (dependencies_.auditService == 0) {
-                return receiptFailure(context.fail(ErrorCode::NotImplemented, "日志导出需要注入 IAuditService"));
-            }
             Result<std::vector<AuditRecord> > records =
-                dependencies_.auditService->query(token, request.auditQuery);
+                auditQuery_.query(token, request.auditQuery);
             if (!records.ok()) {
                 return receiptFailure(context.fail(records.status.code, records.status.message));
             }
             text = detail::buildAuditReport(records.value, request.auditQuery, state.revision, generatedAt);
             category = "audit";
             typeName = "audit";
-            fileScope = request.auditQuery.actorAccountId.empty() ? std::string("all")
-                                                                  : request.auditQuery.actorAccountId;
+            fileScope = request.auditQuery.actorAccountId.empty()
+                ? (context.principal().role == Role::Admin ? "all" : context.principal().accountId)
+                : request.auditQuery.actorAccountId;
         } else {
             const ClassInfo* classInfo = detail::findClass(state, request.classId);
             if (classInfo == 0) {
@@ -225,22 +233,22 @@ public:
         return Result<ExportReceipt>::success(receipt);
     }
 
-    Result<ExportReceipt> exportChart(const SessionToken& token, const ChartRequest& request) {
-        detail::ServiceContext context(dependencies_.store, dependencies_.access, dependencies_.audit);
+    Result<ExportReceipt> exportChart(const SessionToken& token, const ChartRequest& request) override {
+        detail::ServiceContext context(store_, access_, auditSink_);
         context.setAction("chart.export", request.classId + "/" + request.courseId);
 
         const Status begin = context.begin(token);
         if (!begin.ok()) {
             return receiptFailure(begin);
         }
-        if (context.principal().mustChangePassword) {
-            return receiptFailure(context.fail(ErrorCode::PasswordChangeRequired, "初始或重置密码尚未修改"));
-        }
         if (request.outputDirectory.empty()) {
             return receiptFailure(context.fail(ErrorCode::InvalidArgument, "输出目录不能为空"));
         }
         if (request.classId.empty() || request.courseId.empty()) {
             return receiptFailure(context.fail(ErrorCode::InvalidArgument, "图表必须指定班级和科目"));
+        }
+        if (request.kind != ChartKind::DistributionPie && request.kind != ChartKind::ScoreBandsBar) {
+            return receiptFailure(context.fail(ErrorCode::InvalidArgument, "未知图表类型"));
         }
 
         ResourceScope scope;
@@ -266,7 +274,7 @@ public:
 
         const SubjectStatistics statistics = detail::summarizeSubject(state, *classInfo, *course);
         const std::string generatedAt = detail::nowTimestamp();
-        const std::string stamp = detail::nowFileStamp();
+        const std::string stamp = detail::fileStamp(generatedAt);
         const std::string scopeToken = request.classId + "_" + request.courseId;
 
         const std::string svg =
@@ -288,8 +296,9 @@ public:
             detail::joinPath(request.outputDirectory, "statistics"), "statistics", scopeToken, "txt",
             text.content, stamp);
         if (!txtFile.ok) {
-            std::remove(svgFile.path.c_str());
-            return receiptFailure(context.fail(ErrorCode::IoError, txtFile.error));
+            std::string message = txtFile.error;
+            if (!detail::removeOutputFile(svgFile.path)) message += "，图表文件仍在 " + svgFile.path;
+            return receiptFailure(context.fail(ErrorCode::IoError, message));
         }
 
         const Status audited = context.succeed("chart.export " + svgFile.path + " " + txtFile.path);
@@ -307,13 +316,17 @@ public:
     }
 
 private:
-    AnalyticsDependencies dependencies_;
+    IDataStore& store_;
+    IAccessControl& access_;
+    IAuditService& auditQuery_;
+    IAuditSink& auditSink_;
 };
 
 }  // namespace
 
-std::unique_ptr<IReportService> createReportService(const AnalyticsDependencies& dependencies) {
-    return std::unique_ptr<IReportService>(new ReportService(dependencies));
+std::unique_ptr<IReportService> createReportService(
+    IDataStore& store, IAccessControl& access, IAuditService& auditQuery, IAuditSink& auditSink) {
+    return std::unique_ptr<IReportService>(new ReportService(store, access, auditQuery, auditSink));
 }
 
 }  // namespace analysis

@@ -11,15 +11,13 @@ namespace sgm {
 namespace analysis {
 namespace detail {
 
-std::string usernameOfAccount(const DatabaseState& state, const Id& accountId);
-
 class ServiceContext {
 public:
-    ServiceContext(const IDataStore* store, const IAccessControl* access, IAuditSink* audit);
+    ServiceContext(const IDataStore& store, const IAccessControl& access, IAuditSink& audit);
 
     void setAction(const std::string& action, const std::string& target);
 
-    // 读取快照并解析当前身份；失败时已写入一条失败审计。
+    // 校验会话及改密状态，读取本次使用的快照。
     Status begin(const SessionToken& token);
 
     // 调用 A 的权限策略；失败时记录审计并返回原错误。
@@ -33,15 +31,12 @@ public:
 
     const DatabaseState& state() const { return state_; }
     const Principal& principal() const { return principal_; }
-    bool authenticated() const { return authenticated_; }
 
 private:
     AuditEvent makeEvent(ErrorCode outcome, const std::string& detail) const;
-    void recordQuietly(const AuditEvent& event);
-
-    const IDataStore* store_;
-    const IAccessControl* access_;
-    IAuditSink* audit_;
+    const IDataStore& store_;
+    const IAccessControl& access_;
+    IAuditSink& audit_;
 
     DatabaseState state_;
     Principal principal_;

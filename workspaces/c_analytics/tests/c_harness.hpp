@@ -7,25 +7,20 @@
 #include <string>
 
 #include "c_fixture.hpp"
-#include "sgm/analysis/c_module.hpp"
+#include "sgm/analysis/module.hpp"
 
 struct Harness {
     fixture::FakeStore store;
     fixture::FakeAccess access;
     fixture::FakeAudit audit;
     fixture::FakeAuditService auditService;
-    sgm::analysis::AnalyticsDependencies dependencies;
     std::unique_ptr<sgm::IAnalyticsService> analytics;
     std::unique_ptr<sgm::IReportService> reports;
 
-    Harness() : store(fixture::sampleState()), access(&store) {
-        dependencies.store = &store;
-        dependencies.access = &access;
-        dependencies.audit = &audit;
-        dependencies.auditService = &auditService;
-        analytics = sgm::analysis::createAnalyticsService(dependencies);
-        reports = sgm::analysis::createReportService(dependencies);
-    }
+    Harness()
+        : store(fixture::sampleState()), access(&store),
+          analytics(sgm::analysis::createAnalyticsService(store, access, audit)),
+          reports(sgm::analysis::createReportService(store, access, auditService, audit)) {}
 
     void login(const std::string& token, const sgm::Principal& principal) {
         access.addSession(token, principal);
