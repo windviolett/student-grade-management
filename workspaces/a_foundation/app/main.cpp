@@ -1,10 +1,13 @@
 #include "sgm/foundation/module.hpp"
+#include "data_directory_lock.hpp"
 #ifndef SGM_FOUNDATION_ONLY
 #include "sgm/academic/module.hpp"
 #include "sgm/analysis/module.hpp"
 #endif
+#include <array>
 #include <iostream>
 #include <sstream>
+#include <utility>
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
@@ -92,6 +95,97 @@ const char* roleLabel(Role role) {
     return "未知";
 }
 
+std::string oneLine(const std::string& value) {
+    std::string text;
+    for (char c : value) {
+        if (c == '\r') text += "\\r";
+        else if (c == '\n') text += "\\n";
+        else if (c == '\t') text += "\\t";
+        else text += c;
+    }
+    return text;
+}
+
+std::size_t consoleWidth(const std::string& value) {
+    std::size_t width = 0;
+    for (std::size_t i = 0; i < value.size();) {
+        const unsigned char first = static_cast<unsigned char>(value[i++]);
+        unsigned int point = first;
+        unsigned int trailing = 0;
+        if (first >= 0xc2 && first <= 0xdf) {
+            point = first & 0x1f;
+            trailing = 1;
+        } else if (first >= 0xe0 && first <= 0xef) {
+            point = first & 0x0f;
+            trailing = 2;
+        } else if (first >= 0xf0 && first <= 0xf4) {
+            point = first & 0x07;
+            trailing = 3;
+        }
+        while (trailing > 0 && i < value.size()) {
+            const unsigned char next = static_cast<unsigned char>(value[i]);
+            if ((next & 0xc0) != 0x80) break;
+            point = (point << 6) | (next & 0x3f);
+            ++i;
+            --trailing;
+        }
+        if (trailing != 0) {
+            ++width;
+            continue;
+        }
+
+        if ((point >= 0x0300 && point <= 0x036f) ||
+            (point >= 0x200c && point <= 0x200d) ||
+            (point >= 0xfe00 && point <= 0xfe0f))
+            continue;
+        // Use display columns rather than UTF-8 bytes for CJK and fullwidth text.
+        const bool wide = (point >= 0x1100 && point <= 0x115f) ||
+            point == 0x2329 || point == 0x232a ||
+            (point >= 0x2e80 && point <= 0xa4cf && point != 0x303f) ||
+            (point >= 0xac00 && point <= 0xd7a3) ||
+            (point >= 0xf900 && point <= 0xfaff) ||
+            (point >= 0xfe10 && point <= 0xfe19) ||
+            (point >= 0xfe30 && point <= 0xfe6f) ||
+            (point >= 0xff01 && point <= 0xff60) ||
+            (point >= 0xffe0 && point <= 0xffe6) ||
+            (point >= 0x1f300 && point <= 0x1faff) ||
+            (point >= 0x20000 && point <= 0x3fffd);
+        width += wide ? 2 : 1;
+    }
+    return width;
+}
+
+template <std::size_t Columns>
+using TableRow = std::array<std::string, Columns>;
+
+template <std::size_t Columns>
+void printTable(const TableRow<Columns>& headings, std::vector<TableRow<Columns>> rows) {
+    if (rows.empty()) return;
+
+    std::array<std::size_t, Columns> widths{};
+    for (std::size_t col = 0; col < Columns; ++col) widths[col] = consoleWidth(headings[col]);
+    for (auto& row : rows) {
+        for (std::size_t col = 0; col < Columns; ++col) {
+            auto& cell = row[col];
+            cell = cell.empty() ? "-" : oneLine(cell);
+            const auto width = consoleWidth(cell);
+            if (width > widths[col]) widths[col] = width;
+        }
+    }
+
+    const auto printRow = [&widths](const TableRow<Columns>& row) {
+        for (std::size_t col = 0; col < Columns; ++col) {
+            std::cout << row[col];
+            if (col + 1 < Columns)
+                std::cout << std::string(widths[col] - consoleWidth(row[col]) + 2, ' ');
+        }
+        std::cout << '\n';
+    };
+    std::cout << '\n';
+    printRow(headings);
+    for (const auto& row : rows) printRow(row);
+}
+
 std::vector<Id> askIds() {
     std::istringstream input(ask("账号 ID，以空格分隔 > "));
     std::vector<Id> ids;
@@ -147,12 +241,18 @@ void runAccounts(IIdentityService& identity, const SessionToken& token) {
             printStatus(accounts.status);
             return;
         }
+        std::vector<TableRow<6>> table;
+        table.reserve(accounts.value.size());
         for (const auto& account : accounts.value) {
-            std::cout << account.accountId << '\t' << account.username << '\t'
-                      << roleLabel(account.role) << '\t' << (account.enabled ? "已启用" : "已禁用")
-                      << '\t' << (account.mustChangePassword ? "待改密" : "已改密")
-                      << '\t' << account.studentId << account.teacherId << '\n';
+            std::string binding;
+            if (!account.studentId.empty()) binding = "学号 " + account.studentId;
+            else if (!account.teacherId.empty()) binding = "教师 " + account.teacherId;
+            table.push_back({{account.accountId, account.username, roleLabel(account.role),
+                account.enabled ? "已启用" : "已禁用", account.mustChangePassword ? "待改密" : "已改密",
+                binding}});
         }
+        printTable<6>({{"账号 ID", "用户名", "角色", "状态", "改密状态", "绑定对象"}}, std::move(table));
+        std::cout << "共 " << accounts.value.size() << " 个账号。\n";
     } else if (choice == "2") {
         createAccounts(identity, token);
     } else if (choice == "3" || choice == "4") {
@@ -170,22 +270,36 @@ void runAccounts(IIdentityService& identity, const SessionToken& token) {
     }
 }
 
-std::string oneLine(const std::string& value) {
-    std::string text;
-    for (char c : value) {
-        if (c == '\r') text += "\\r";
-        else if (c == '\n') text += "\\n";
-        else if (c == '\t') text += "\\t";
-        else text += c;
+std::string auditDescription(const AuditEvent& event) {
+    if (event.detail == "first administrator initialized") return "已创建首位管理员";
+    if (event.detail == "account operation completed" || event.detail == "operation completed")
+        return "操作完成";
+    if (event.detail != "account operation rejected" && event.detail != "operation rejected")
+        return event.detail;
+
+    switch (event.outcome) {
+        case ErrorCode::Ok: return "操作完成";
+        case ErrorCode::NotImplemented: return "功能尚未实现";
+        case ErrorCode::InvalidArgument: return "输入参数无效";
+        case ErrorCode::Unauthenticated: return "身份验证失败";
+        case ErrorCode::PermissionDenied: return "权限不足";
+        case ErrorCode::PasswordChangeRequired: return "请先修改密码";
+        case ErrorCode::NotFound: return "找不到目标";
+        case ErrorCode::AlreadyExists: return "目标已存在";
+        case ErrorCode::Conflict: return "数据发生冲突";
+        case ErrorCode::InUse: return "目标正在被引用";
+        case ErrorCode::IoError: return "读写失败";
+        case ErrorCode::FormatError: return "数据格式错误";
+        case ErrorCode::AuditUnavailable: return "审计日志不可用";
     }
-    return text;
+    return event.detail;
 }
 
 void queryAudit(IAuditService& audit, const SessionToken& token, Role role) {
     std::cout << "筛选项可留空，时间格式 YYYY-MM-DDTHH:MM:SS+08:00。\n";
     AuditQuery filter;
     if (role == Role::Admin) filter.actorAccountId = ask("操作者账号 ID > ");
-    if (role != Role::Student) filter.action = ask("动作 > ");
+    if (role != Role::Student) filter.action = ask("动作代码（如 auth.login） > ");
     filter.fromInclusive = ask("起始时间（含） > ");
     filter.toExclusive = ask("结束时间（不含） > ");
     filter.keyword = ask("关键词 > ");
@@ -195,14 +309,21 @@ void queryAudit(IAuditService& audit, const SessionToken& token, Role role) {
         printStatus(rows.status);
         return;
     }
+    std::vector<TableRow<8>> table;
+    table.reserve(rows.value.size());
     for (const auto& row : rows.value) {
         const auto& event = row.event;
-        std::cout << row.occurredAt << '\t' << (event.actorKnown ? event.actorUsername : "未知账号")
-                  << '\t' << (event.actorKnown ? roleLabel(event.actorRole) : "未知")
-                  << '\t' << oneLine(event.action) << '\t' << oneLine(event.target) << '\t'
-                  << (event.outcome == ErrorCode::Ok ? "成功" : "失败")
-                  << '\t' << oneLine(event.detail) << '\n';
+        std::string occurredAt = row.occurredAt;
+        if (occurredAt.size() == 25 && occurredAt.compare(19, 6, "+08:00") == 0) {
+            occurredAt[10] = ' ';
+            occurredAt.resize(19);
+        }
+        table.push_back({{occurredAt, event.actorKnown ? event.actorUsername : "未知账号",
+            event.actorKnown ? event.actorAccountId : "", event.actorKnown ? roleLabel(event.actorRole) : "未知",
+            event.action, event.target, event.outcome == ErrorCode::Ok ? "成功" : "失败", auditDescription(event)}});
     }
+    printTable<8>({{"时间 (+08:00)", "用户名", "账号 ID", "角色", "动作代码", "对象", "结果", "说明"}},
+        std::move(table));
     std::cout << "共 " << rows.value.size() << " 条记录。\n";
 }
 
@@ -307,6 +428,12 @@ int main(int argc, char** argv) {
     } else if (argc != 1) {
         std::cerr << "用法 " << argv[0] << " [--data-dir 数据目录]\n";
         return 2;
+    }
+    sgm::foundation::DataDirectoryLock directoryLock;
+    const auto locked = directoryLock.acquire(options.dataDirectory);
+    if (!locked.ok()) {
+        printStatus(locked);
+        return 1;
     }
     auto opened = sgm::foundation::openFoundation(options);
     if (!opened.ok()) {
