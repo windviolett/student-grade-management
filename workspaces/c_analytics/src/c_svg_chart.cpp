@@ -71,11 +71,6 @@ std::string footer(const SubjectStatistics& statistics, const std::string& gener
 
 }  // namespace
 
-std::string bandLabel(std::size_t index) {
-    static const char* labels[5] = {"0-59", "60-69", "70-79", "80-89", "90-100"};
-    return labels[index < 5 ? index : 4];
-}
-
 std::string buildPieChartSvg(const SubjectStatistics& statistics, const std::string& className,
                              const std::string& courseName, const std::string& generatedAt) {
     std::ostringstream svg;
@@ -120,7 +115,7 @@ std::string buildPieChartSvg(const SubjectStatistics& statistics, const std::str
         svg << "<rect x=\"440\" y=\"" << legendY << "\" width=\"14\" height=\"14\" fill=\"" << bandColor(index)
             << "\"/>\n";
         svg << "<text x=\"464\" y=\"" << (legendY + 12)
-            << "\" font-family=\"sans-serif\" font-size=\"14\">" << escapeXml(bandLabel(index) + " 分：" +
+            << "\" font-family=\"sans-serif\" font-size=\"14\">" << escapeXml(bandLabel(statistics.bands[index]) + " 分：" +
                                                                                 formatFixed(static_cast<double>(count), 0) +
                                                                                 " 人（" +
                                                                                 percentText(count, statistics.recordedCount) +
@@ -180,7 +175,7 @@ std::string buildBarChartSvg(const SubjectStatistics& statistics, const std::str
                 << escapeXml(formatFixed(static_cast<double>(count), 0) + " 人") << "</text>\n";
             svg << "<text x=\"" << (x + barWidth / 2) << "\" y=\"" << (baseline + 20)
                 << "\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"13\">"
-                << escapeXml(bandLabel(index)) << "</text>\n";
+                << escapeXml(bandLabel(statistics.bands[index])) << "</text>\n";
             svg << "<text x=\"" << (x + barWidth / 2) << "\" y=\"" << (baseline + 38)
                 << "\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#666666\">"
                 << escapeXml(percentText(count, statistics.recordedCount)) << "</text>\n";

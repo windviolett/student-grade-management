@@ -29,35 +29,29 @@
 ```sh
 cmake -S workspaces/c_analytics -B workspaces/c_analytics/build -G Ninja
 cmake --build workspaces/c_analytics/build
+cmake -E chdir workspaces/c_analytics/build ctest --output-on-failure
 ```
 
-得到静态库 `libsgm_c_analytics.a`（MSVC 下是 `.lib`）。作为根工程的子目录时，库目标名同样是 `sgm_c_analytics`。
+库目标为 `sgm_analytics`。独立构建注册 `sgm_analytics_contract` 和 `sgm_analytics_behavior` 两项 CTest。
 
 ### 2.2 初始化
 
 ```cpp
-#include "sgm/analysis/c_module.hpp"   // 旧路径 sgm/analysis/module.hpp 也可用
+#include "sgm/analysis/module.hpp"
 
-sgm::analysis::AnalyticsDependencies deps;
-deps.store        = dataStore;      // A：IDataStore
-deps.access       = accessControl;  // A：IAccessControl
-deps.audit        = auditSink;      // A：IAuditSink
-deps.auditService = auditService;   // A：IAuditService，只有导出“操作日志”时才需要
-
-sgm::analysis::AnalyticsModule module = sgm::analysis::createAnalyticsModule(deps);
-// module.analytics → IAnalyticsService
-// module.reports   → IReportService
+auto analytics = sgm::analysis::createAnalyticsService(
+    dataStore, accessControl, auditSink);
+auto reports = sgm::analysis::createReportService(
+    dataStore, accessControl, auditService, auditSink);
 ```
 
-只做分析、不需要导出时，也可以只创建 `createAnalyticsService(deps)`。
-
-依赖对象必须比服务活得久：A 先建存储/权限/审计，再建 C；销毁顺序反过来。
+A 先创建存储、权限、日志查询与审计接口，再创建 C 服务。两个工厂借用这些接口，基础服务的生命周期长于 C 服务。
 
 ### 2.3 第一个调用
 
 ```cpp
 sgm::Result<sgm::StudentSummary> summary =
-    module.analytics->summarizeStudent(token, "S001");
+    analytics->summarizeStudent(token, "S001");
 
 if (!summary.ok()) {
     std::cout << "失败：" << summary.status.message << "\n";
@@ -299,7 +293,6 @@ SUMMARY	gpa	3.50
 | `NotFound` | 学生/班级/科目不存在 | 提示对象不存在 |
 | `IoError` | 目录不可写、磁盘满 | 换目录或检查权限 |
 | `AuditUnavailable` | 审计写不进去 | 提示稍后重试；若消息带路径，说明文件已生成 |
-| `NotImplemented` | 依赖没注入（如日志服务为空） | 装配问题，找 A |
 
 失败时直接展示 `status.message` 即可，C 返回的是可读中文。
 
@@ -347,21 +340,26 @@ SUMMARY	gpa	3.50
 当前输出 SVG 文件，浏览器打开；要嵌界面需换 Qt 输出层，计算接口不变。
 
 **Q：日志导出要什么依赖？**
-`deps.auditService` 必须是 A 的 `IAuditService` 实例，否则返回 `NotImplemented`。
+`createReportService()` 接收 A 的 `IAuditService` 引用，用它读取当前会话有权查看的日志。
 
 **Q：改了 B 的成绩，C 需要刷新吗？**
 不需要，每次调用都读最新快照。
 
 ---
 
-## 9. 给 A 的接入清单
+## 9. 整机运行
 
-- [ ] 在 `app` 里先创建 `IDataStore`、`IAccessControl`、`IAuditSink`、`IAuditService`
-- [ ] 构造 `AnalyticsDependencies` 并调用 `createAnalyticsModule`
-- [ ] 让 `IAccessControl::check` 覆盖 C 用到的 7 个 `Operation`（见 [模块说明](模块说明.md) 第 4 节）
-- [ ] `IAuditSink::record` 支持“只记一笔、不提交业务”
-- [ ] 菜单里按 [对接说明](对接说明.md) 第 5 节接 6–8 个分支
-- [ ] 销毁顺序：先销毁 C，再销毁 A 的基础设施
+在仓库根目录启用应用目标，再运行构建生成的 `sgm_app`。Windows 单配置构建的程序为 `build/sgm_app.exe`。
+
+```sh
+cmake -S . -B build -DSGM_BUILD_APP=ON
+cmake --build build
+cmake -E chdir build ctest --output-on-failure
+```
+
+登录并完成初始改密后，在主菜单选择 **8 分析与报表**。学生可以查看和导出本人数据。教师和管理员还可以查询班级排名与单科统计，导出班级报表及两种图表。选项 **9** 使用上次成功查询的排名条件重新读取最新成绩。默认输出目录为 `exports`。
+
+验证时可使用 [虚构数据样例](../../../data/examples/README.md)。在菜单中导入样例后，C01 的 CPP 平均分为 80.00，五个分段人数依次为 0、1、0、1、2。S001 的总分为 170.00，绩点为 3.50，S003 只录了一科且未参与总分排名。
 
 ---
 
@@ -371,7 +369,7 @@ SUMMARY	gpa	3.50
 | --- | --- |
 | 语言标准 | C++11，标准库，无第三方依赖 |
 | 合同版本 | `contracts.hpp` v1 |
-| 头文件 | `include/sgm/analysis/c_module.hpp`；`module.hpp` 为兼容转发头 |
+| 公开头文件 | `include/sgm/analysis/module.hpp` |
 | 源码命名 | 全部 cpp/hpp 带 `c_` 前缀 |
 | 报表格式 | `SGM_REPORT v1`，UTF-8 无 BOM、LF、制表符分隔 |
 | 时间格式 | `YYYY-MM-DDTHH:MM:SS+08:00` |

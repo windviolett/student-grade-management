@@ -50,6 +50,7 @@ SGM_TEST(report_student_single_course_keeps_full_summary) {
         buildStudentGradesReport(state, *student, *classInfo, "CPP", "2026-11-01T15:00:01+08:00");
     SGM_CHECK_EQ(report.rowCount, std::size_t(1));
     SGM_CHECK_CONTAINS(report.content, "META\tscore_scope\tcourse:CPP");
+    SGM_CHECK_CONTAINS(report.content, "META\tsummary_scope\tall_required_courses");
     SGM_CHECK_CONTAINS(report.content, "ROW\tCPP\tC++程序设计");
     SGM_CHECK(report.content.find("ROW\tMATH") == std::string::npos);
     SGM_CHECK_CONTAINS(report.content, "SUMMARY\ttotal\t170.00");
@@ -85,6 +86,7 @@ SGM_TEST(report_statistics_band_values) {
 
     const ReportText report = buildStatisticsReport(state, *classInfo, "", "2026-11-01T15:00:01+08:00");
     SGM_CHECK_EQ(report.rowCount, std::size_t(2));
+    SGM_CHECK_CONTAINS(report.content, "META\tband_ranges\t[0,60) [60,70) [70,80) [80,90) [90,100]");
     SGM_CHECK_CONTAINS(report.content,
                        "ROW\tC01\tCPP\t4\t4\t0\t80.00\t90.00\t60.00\t4\t0\t1.0000\t0\t1\t0\t1\t2");
     SGM_CHECK_CONTAINS(report.content,
@@ -117,6 +119,7 @@ SGM_TEST(export_txt_writes_file_and_receipt) {
 
     const std::string content = readAllText(receipt.value.filePaths[0]);
     SGM_CHECK_EQ(firstLine(content), std::string("SGM_REPORT\t1"));
+    SGM_CHECK_CONTAINS(content, "+08:00\n");
     SGM_CHECK_CONTAINS(receipt.value.filePaths[0], "/class/class_grades_C01_");
     SGM_CHECK_EQ(harness.audit.countOf("report.export"), std::size_t(1));
 }
@@ -131,11 +134,15 @@ SGM_TEST(export_txt_second_file_does_not_overwrite) {
     request.outputDirectory = "runtime/export_sequence";
 
     const Result<ExportReceipt> first = harness.reports->exportTxt("tok-admin", request);
-    const Result<ExportReceipt> second = harness.reports->exportTxt("tok-admin", request);
     SGM_CHECK(first.ok());
+    if (!first.ok()) return;
+    const std::string original = readAllText(first.value.filePaths[0]);
+    const Result<ExportReceipt> second = harness.reports->exportTxt("tok-admin", request);
     SGM_CHECK(second.ok());
+    if (!second.ok()) return;
     SGM_CHECK(first.value.filePaths[0] != second.value.filePaths[0]);
-    SGM_CHECK(!readAllText(first.value.filePaths[0]).empty());
+    SGM_CHECK(!original.empty());
+    SGM_CHECK_EQ(readAllText(first.value.filePaths[0]), original);
     SGM_CHECK(!readAllText(second.value.filePaths[0]).empty());
 }
 
@@ -198,6 +205,9 @@ SGM_TEST(export_audit_uses_audit_service) {
     record.event.action = "auth.login";
     record.event.target = "A001";
     record.event.outcome = ErrorCode::Ok;
+    AuditRecord laterId = record;
+    laterId.logId = "L002";
+    harness.auditService.records.push_back(laterId);
     harness.auditService.records.push_back(record);
 
     ExportRequest request;
@@ -206,7 +216,10 @@ SGM_TEST(export_audit_uses_audit_service) {
 
     const Result<ExportReceipt> receipt = harness.reports->exportTxt("tok-admin", request);
     SGM_CHECK(receipt.ok());
-    SGM_CHECK_EQ(receipt.value.rowCount, std::size_t(1));
+    SGM_CHECK_EQ(receipt.value.rowCount, std::size_t(2));
     SGM_CHECK_EQ(harness.auditService.queryCount, 1);
-    SGM_CHECK_CONTAINS(readAllText(receipt.value.filePaths[0]), "ROW\tL001\t2026-11-01T15:00:00+08:00");
+    const std::string content = readAllText(receipt.value.filePaths[0]);
+    SGM_CHECK_CONTAINS(content, "ROW\tL001\t2026-11-01T15:00:00+08:00");
+    SGM_CHECK_CONTAINS(content, "ROW\tL002\t2026-11-01T15:00:00+08:00");
+    SGM_CHECK(content.find("ROW\tL001\t") < content.find("ROW\tL002\t"));
 }

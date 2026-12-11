@@ -5,7 +5,31 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/SGMWorkspace.cmake")
 
-# C adds only production src/*.cpp here, without dependencies on A/B libraries.
-set(SGM_C_SOURCES)
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(SGM_C_SOURCES
+    src/c_analytics_service.cpp
+    src/c_compute.cpp
+    src/c_menu.cpp
+    src/c_report.cpp
+    src/c_report_service.cpp
+    src/c_service_context.cpp
+    src/c_svg_chart.cpp
+    src/c_text_util.cpp)
 sgm_add_workspace(sgm_analytics "sgm/analysis/module.hpp" ${SGM_C_SOURCES})
-# Add C's behavior test targets below, using only local test/support files.
+if(WIN32)
+    target_compile_definitions(sgm_analytics PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+
+add_executable(sgm_analytics_tests
+    tests/c_main.cpp
+    tests/c_test_analytics.cpp
+    tests/c_test_chart.cpp
+    tests/c_test_compute.cpp
+    tests/c_test_report.cpp)
+target_link_libraries(sgm_analytics_tests PRIVATE sgm_analytics)
+sgm_set_warnings(sgm_analytics_tests)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime")
+add_test(NAME sgm_analytics_behavior COMMAND sgm_analytics_tests)
