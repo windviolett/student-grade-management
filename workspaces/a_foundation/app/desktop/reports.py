@@ -1,8 +1,9 @@
+import math
 import tkinter as tk
-from tkinter import filedialog, font, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from widgets import (ACCENT, INK, LINE, MUTED, ROLE_NAMES, WHITE, Choice, Dialog, Grid,
-                     button, choose_field, field, named_choices, number, toolbar)
+                     button, choose_field, field, named_choices, number, panel, toolbar)
 
 METRICS = [("total", "总分"), ("average", "平均分"), ("subject", "单科")]
 ORDERS = [("desc", "降序"), ("asc", "升序")]
@@ -14,76 +15,128 @@ AUDIT_FIELDS = ("操作者账号 ID", "动作代码", "起始时间（含）", "
 
 
 def page_grades(app):
-    body = app.page("成绩录入", "选中学生后，可以录入单科成绩，也可以导入标准 TXT 文件。")
+    body = app.page("成绩录入")
     controls = toolbar(body)
-    class_choice = Choice(controls, [("", "全部班级"), *named_choices(app.records("classes"))], width=15)
-    class_choice.pack(side="left", padx=(0, 8))
-    student_choice = Choice(controls, [], width=22)
-    student_choice.pack(side="left", padx=(0, 8))
-    grid = Grid(body, ("学号", "课程编号", "成绩", "更新时间", "操作账号"),
-                widths=(130, 145, 90, 245, 135), numeric=(2,))
-    grid.pack(fill="both", expand=True)
-    students = []
+    group = Choice(controls, named_choices(app.records("classes")), width=18)
+    group.pack(side="left", padx=(0, 8))
+    table_area = ttk.Frame(body)
+    table_area.pack(fill="both", expand=True)
+    table = None
+    courses = []
+    focused_course = ""
 
-    def refresh():
-        student_id = student_choice.value()
-        grades = app.records("grades", student_id) if student_id else []
-        grid.replace((student, course, number(score), updated, operator)
-                     for student, course, score, updated, operator in grades)
-        app.status(f"{len(grades)} 条成绩" if student_id else "请选择学生")
-
-    def select_class():
-        previous = student_choice.value()
-        students[:] = app.records("students", class_choice.value(), "")
-        student_choice.set_options(named_choices(students), previous)
+    def load_class():
+        nonlocal table, courses, focused_course
+        focused_course = ""
+        if table is not None:
+            table.destroy()
+        class_id = group.value()
+        courses = app.records("courses", class_id) if class_id else []
+        headings = ["学号", "姓名", *(row[1] for row in courses)]
+        table = Grid(table_area, headings, widths=[98, 122] + [170] * len(courses),
+                     numeric=range(2, len(headings)))
+        table.pack(fill="both", expand=True)
+        table.tree.bind("<Button-1>", choose_column)
+        table.on_open(lambda: app.try_run(edit_score))
         refresh()
 
-    def selected_student():
-        selected = student_choice.value()
-        if not selected:
-            raise ValueError("请先选择学生。")
-        return next(row for row in students if row[0] == selected)
+    def choose_column(event):
+        nonlocal focused_course
+        column = table.tree.identify_column(event.x)
+        index = int(column[1:]) - 3 if column else -1
+        focused_course = courses[index][0] if 0 <= index < len(courses) else ""
 
-    def record_grade():
-        student = selected_student()
-        courses = named_choices(app.records("courses", student[4]))
+    def refresh(student_id=""):
+        class_id = group.value()
+        if not class_id:
+            app.status("暂无班级，请在班级管理中建立班级。")
+            return
+        students = app.records("students", class_id, "")
+        # A subject ranking supplies one permission-checked column, including zero scores.
+        scores = {}
+        for course_id, _, _ in courses:
+            for _, sid, _, value in app.reports("ranking", class_id, "subject", course_id, False):
+                scores[sid, course_id] = number(value)
+        table.replace((sid, name, *(scores.get((sid, c[0]), "未录入") for c in courses))
+                      for sid, name, *_ in students)
+        for i, row in enumerate(table.values):
+            if row[0] == student_id:
+                table.tree.selection_set(str(i))
+                table.tree.see(str(i))
+                break
+        if courses:
+            missing = len(courses) * len(students) - len(scores)
+            app.status(f"{len(students)} 名学生    {missing} 项未录入    双击成绩可修改")
+        else:
+            app.status("请先为当前班级设置课程。")
+
+    def selected():
+        rows = table.selected()
+        if not rows:
+            raise ValueError("请先选择一名学生。")
+        return rows[0][:2]
+
+    def edit_score():
+        student_id, name = selected()
         if not courses:
-            raise ValueError("该班级还没有应修课程。请先在班级管理中选择课程。")
-        selection = grid.selected()
-        row = selection[0] if selection else None
-        dialog = Dialog(app.root, "录入 / 修改成绩")
-        field(dialog.body, "学生", 0, f"{student[1]}  ·  {student[0]}", locked=True)
-        course = choose_field(dialog.body, "课程", 1, courses, row[1] if row else "")
-        score = field(dialog.body, "成绩（0–100）", 2, row[2] if row else "")
+            raise ValueError("当前班级尚未设置课程。")
+        existing = {row[1]: row for row in app.records("grades", student_id)}
+        first_missing = next((row[0] for row in courses if row[0] not in existing), courses[0][0])
+        dialog = Dialog(app.root, "录入成绩")
+        field(dialog.body, "学生", 0, f"{name}  ·  {student_id}", locked=True)
+        subject = choose_field(dialog.body, "课程", 1, named_choices(courses), focused_course or first_missing)
+        score = field(dialog.body, "成绩（0–100）", 2)
+        entry = dialog.body.grid_slaves(row=2, column=1)[0]
+        details = ttk.Label(dialog.body, style="Subtitle.TLabel")
+        details.grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+        def fill(_event=None):
+            row = existing.get(subject.value())
+            score.set(number(row[2]) if row else "")
+            if row:
+                updated = row[3].replace("T", " ", 1)[:16]
+                details.configure(text=f"上次修改    {updated}    {row[4]}")
+            else:
+                details.configure(text="该科成绩尚未录入")
+            entry.focus_set()
+            entry.selection_range(0, "end")
 
         def save():
-            app.records("save_grade", student[0], course.value(), float(score.get()))
+            try:
+                value = float(score.get())
+            except ValueError:
+                raise ValueError("请输入 0 到 100 之间的分数。") from None
+            if not math.isfinite(value) or not 0 <= value <= 100:
+                raise ValueError("成绩应在 0 到 100 之间。")
+            app.records("save_grade", student_id, subject.value(), value)
             dialog.destroy()
-            refresh()
-            app.status("成绩已保存")
+            refresh(student_id)
+            app.status(f"已保存 {name} 的成绩")
 
-        dialog.actions(3, "保存成绩", lambda: app.try_run(save, dialog))
+        def remove():
+            if subject.value() not in existing:
+                raise ValueError("本门课程还没有成绩。")
+            if messagebox.askyesno("删除成绩", f"删除{name}的{subject.get()}成绩？", parent=dialog):
+                app.records("delete_grade", student_id, subject.value())
+                dialog.destroy()
+                refresh(student_id)
+                app.status("成绩已删除")
 
-    def delete():
-        row = grid.selected()
-        if not row:
-            raise ValueError("请先选中要删除的成绩。")
-        if messagebox.askyesno("删除成绩", f"删除学号 {row[0][0]} 的 {row[0][1]} 成绩？", parent=app.root):
-            app.records("delete_grade", *row[0][:2])
-            refresh()
-            app.status("成绩已删除")
+        if app.role == "admin":
+            button(dialog.body, "删除成绩", lambda: app.try_run(remove, dialog)).grid(
+                row=4, column=0, sticky="w", pady=(18, 0))
+        subject.bind("<<ComboboxSelected>>", fill)
+        entry.bind("<Return>", lambda _: app.try_run(save, dialog))
+        dialog.actions(4, "保存成绩", lambda: app.try_run(save, dialog))
+        fill()
 
-    actions = toolbar(body)
-    actions.pack_configure(before=grid)
-    button(actions, "录入 / 修改", lambda: app.try_run(record_grade), True).pack(side="left")
-    button(actions, "TXT 批量导入", lambda: app.try_run(lambda: import_grades(app, refresh))).pack(side="left", padx=8)
-    button(actions, "删除选中", lambda: app.try_run(delete)).pack(side="right")
-    button(actions, "个人汇总", lambda: app.try_run(
-        lambda: summary_window(app, selected_student()[0]))).pack(side="right", padx=(0, 8))
-    grid.tree.bind("<Double-1>", lambda _event: app.try_run(record_grade))
-    class_choice.bind("<<ComboboxSelected>>", lambda _event: app.try_run(select_class))
-    student_choice.bind("<<ComboboxSelected>>", lambda _event: app.try_run(refresh))
-    select_class()
+    group.bind("<<ComboboxSelected>>", lambda _: app.try_run(load_class))
+    button(controls, "录入成绩", lambda: app.try_run(edit_score), True).pack(side="right")
+    button(controls, "TXT 批量导入", lambda: app.try_run(lambda: import_grades(app, refresh))).pack(
+        side="right", padx=(0, 8))
+    button(controls, "个人汇总", lambda: app.try_run(
+        lambda: summary_window(app, selected()[0]))).pack(side="right", padx=(0, 8))
+    load_class()
 
 
 def import_grades(app, refresh):
@@ -143,7 +196,9 @@ def summary_window(app, student_id):
     window = tk.Toplevel(app.root)
     window.title("个人成绩汇总")
     window.transient(app.root)
-    window.minsize(710, 540)
+    window.minsize(710, 510)
+    window.geometry(f"+{max(0, app.root.winfo_rootx() + (app.root.winfo_width() - 760) // 2)}"
+                    f"+{max(0, app.root.winfo_rooty() + (app.root.winfo_height() - 560) // 2)}")
     frame = ttk.Frame(window, padding=22)
     frame.pack(fill="both", expand=True)
     try:
@@ -160,21 +215,42 @@ def page_summary(app):
 
 def render_summary(app, frame, student_id, parent):
     sid, total_courses, recorded, total, average, gpa, scores = app.reports("summary", student_id)
-    cards(frame, [("学号", sid), ("已录课程", f"{recorded} / {total_courses}"),
-                  ("总分", number(total)), ("平均分", number(average)), ("绩点", number(gpa))])
-    tabs = ttk.Notebook(frame)
-    tabs.pack(fill="both", expand=True)
-    courses = ttk.Frame(tabs, padding=8)
-    ranks_frame = ttk.Frame(tabs, padding=8)
-    tabs.add(courses, text="课程成绩")
-    tabs.add(ranks_frame, text="个人名次")
-    grid = Grid(courses, ("课程编号", "课程名称", "成绩"), widths=(135, 300, 110), height=7, numeric=(2,))
-    grid.pack(fill="both", expand=True)
-    grid.replace((course, name, number(score) if score is not None else "未录入") for course, name, score in scores)
-    ranks = Grid(ranks_frame, ("项目", "课程编号", "名次", "参与人数"), height=7, numeric=(2, 3))
-    ranks.pack(fill="both", expand=True)
-    ranks.replace((metric, course or "—", rank if rank is not None else "—", participants)
-                  for metric, course, rank, participants in app.reports("own_ranks", student_id))
+    ranks = app.reports("own_ranks", student_id)
+    overall = {metric: (rank, participants) for metric, course, rank, participants in ranks if not course}
+    subjects = {course: (rank, participants) for _, course, rank, participants in ranks if course}
+    profile = app.records("student", sid)
+    top = toolbar(frame)
+    ttk.Label(top, text=f"{profile[1]}    {sid}", font="SgmSectionFont").pack(side="left")
+
+    def place(value):
+        rank, participants = value
+        return f"第 {rank} 名 / {participants} 人" if rank is not None else "未参与排名"
+
+    border, summary = panel(frame)
+    border.pack(fill="x", pady=(0, 20))
+    metrics = [("总分", number(total) if recorded else "—", place(overall["总分"])),
+               ("平均分", number(average), place(overall["平均分"])),
+               ("绩点", number(gpa), ""), ("已录课程", f"{recorded} / {total_courses}", "")]
+    for i, (label, value, note) in enumerate(metrics):
+        summary.columnconfigure(i * 2, weight=1, uniform="summary")
+        if i:
+            tk.Frame(summary, background=LINE, width=1).grid(row=0, column=i * 2 - 1, sticky="ns", pady=21)
+        item = ttk.Frame(summary, style="Card.TFrame", padding=(18, 15))
+        item.grid(row=0, column=i * 2, sticky="nsew")
+        ttk.Label(item, text=label, style="CardMuted.TLabel").pack(anchor="w")
+        ttk.Label(item, text=value, style="CardValue.TLabel").pack(anchor="w", pady=(4, 0))
+        if note:
+            ttk.Label(item, text=note, style="CardMuted.TLabel", font="SgmCaptionFont").pack(anchor="w", pady=(4, 0))
+
+    table = Grid(frame, ("课程编号", "课程名称", "成绩", "班内名次", "参评人数"),
+                 widths=(110, 185, 92, 102, 106), height=5, numeric=(2, 3, 4))
+    table.pack(fill="both", expand=True)
+    rows = []
+    for course, name, score in scores:
+        rank, participants = subjects.get(course, (None, 0))
+        result = number(score) if score is not None else "未录入"
+        rows.append((course, name, result, rank if rank is not None else "—", participants))
+    table.replace(rows)
 
     def export():
         dialog = Dialog(parent, "导出个人成绩")
@@ -191,114 +267,87 @@ def render_summary(app, frame, student_id, parent):
 
         dialog.actions(1, "选择目录并导出", lambda: app.try_run(save, dialog))
 
-    button(frame, "导出个人成绩", lambda: app.try_run(export, parent)).pack(anchor="e", pady=(10, 0))
-
-
-def cards(parent, pairs):
-    frame = ttk.Frame(parent)
-    frame.pack(fill="x", pady=(0, 14))
-    items = []
-    for label, value in pairs:
-        card = ttk.Frame(frame, style="Card.TFrame", padding=(16, 11))
-        ttk.Label(card, text=label, style="CardMuted.TLabel").pack(anchor="w")
-        value_label = ttk.Label(card, text=value, style="CardValue.TLabel")
-        value_label.pack(anchor="w", pady=(2, 0))
-        items.append((card, value_label))
-
-    last_columns = 0
-
-    def layout(event):
-        nonlocal last_columns
-        columns = len(items)
-        label_font = font.nametofont("TkDefaultFont", root=frame)
-        value_font = font.nametofont("SgmValueFont", root=frame)
-        normal_width = sum(max(label_font.measure(label), value_font.measure(str(value))) + 39
-                           for label, value in pairs)
-        if normal_width > event.width:
-            columns = (len(items) + 1) // 2
-        if columns != last_columns:
-            for column in range(len(items)):
-                frame.columnconfigure(column, weight=1 if column < columns else 0)
-            compact = columns < len(items)
-            for i, (item, label) in enumerate(items):
-                item.configure(padding=(13, 5) if compact else (16, 11))
-                label.configure(style="CardCompactValue.TLabel" if compact else "CardValue.TLabel")
-                item.grid(row=i // columns, column=i % columns, sticky="nsew", padx=(0, 7), pady=(0, 6))
-            last_columns = columns
-
-    frame.bind("<Configure>", layout)
-    for i, (item, _) in enumerate(items):
-        frame.columnconfigure(i, weight=1)
-        item.grid(row=0, column=i, sticky="nsew", padx=(0, 7), pady=(0, 6))
-    return frame
+    button(top, "导出个人成绩", lambda: app.try_run(export, parent), True).pack(side="right")
 
 
 def page_analysis(app):
-    body = app.page("成绩分析", "班级排名和单科统计根据当前已保存的成绩计算。")
-    tools = toolbar(body)
-    class_choice = Choice(tools, named_choices(app.records("classes")), width=15)
-    class_choice.pack(side="left", padx=(0, 8))
-    course = Choice(tools, [], width=22)
-    course.pack(side="left", padx=(0, 8))
-    metric = Choice(tools, METRICS, "total", width=8)
-    metric.pack(side="left", padx=(0, 8))
-    order = Choice(tools, ORDERS, "desc", width=7)
-    order.pack(side="left")
-    handling = toolbar(body)
+    body = app.page("成绩分析")
+    switch = toolbar(body)
+    tabs = ttk.Frame(switch)
+    tabs.pack(side="left")
+    controls = toolbar(body)
+    group = Choice(controls, named_choices(app.records("classes")), width=14)
+    group.pack(side="left", padx=(0, 10))
+    course = Choice(controls, [], width=18)
+    metric = Choice(controls, METRICS, "total", width=7)
+    order = Choice(controls, ORDERS, "desc", width=6)
     output = ttk.Frame(body)
     output.pack(fill="both", expand=True)
-
-    def class_selected():
-        class_id = class_choice.value()
-        course.set_options(named_choices(app.records("courses", class_id)) if class_id else [])
+    mode = "ranking"
+    chart_type = tk.StringVar(body, value="bar")
 
     def selected_class():
-        value = class_choice.value()
-        if not value:
-            raise ValueError("请选择可查看的班级。")
-        return value
+        if not group.value():
+            raise ValueError("请选择班级。")
+        return group.value()
 
     def selected_course():
-        value = course.value()
-        if not value:
+        if not course.value():
             raise ValueError("请选择课程。")
-        return value
+        return course.value()
 
-    def clear_output():
-        for widget in output.winfo_children():
-            widget.destroy()
+    def refresh():
+        for child in output.winfo_children():
+            child.destroy()
+        for control in (metric, course, order):
+            control.pack_forget()
+        if mode == "ranking":
+            metric.pack(side="left", padx=(0, 10))
+            if metric.value() == "subject":
+                course.pack(side="left", padx=(0, 10))
+            order.pack(side="left")
+        else:
+            course.pack(side="left")
+        if not group.value():
+            app.status("暂无可查看的班级。")
+            return
+        if (mode == "statistics" or metric.value() == "subject") and not course.value():
+            app.status("当前班级尚未设置课程。")
+            return
+        if mode == "ranking":
+            subject = selected_course() if metric.value() == "subject" else ""
+            values = app.reports("ranking", selected_class(), metric.value(), subject, order.value() == "asc")
+            score_title = "成绩" if subject else metric.get()
+            table = Grid(output, ("名次", "学号", "姓名", score_title),
+                         widths=(95, 165, 190, 130), numeric=(3,))
+            table.pack(fill="both", expand=True)
+            table.replace((rank, student, name, number(score)) for rank, student, name, score in values)
+            app.status(f"{len(values)} 人参与排名" + ("" if subject else "    全部课程录齐后计入排名"))
+        else:
+            info = app.reports("statistics", selected_class(), selected_course())
+            render_distribution(output, info, chart_type)
+            app.status("")
 
-    def ranking():
-        course_id = selected_course() if metric.value() == "subject" else ""
-        values = app.reports("ranking", selected_class(), metric.value(), course_id, order.value() == "asc")
-        ranking_button.configure(style="Primary.TButton")
-        statistics_button.configure(style="TButton")
-        clear_output()
-        grid = Grid(output, ("名次", "学号", "姓名", metric.get()), widths=(100, 165, 220, 120),
-                    numeric=(0, 3))
-        grid.pack(fill="both", expand=True)
-        grid.replace((rank, student, name, number(score)) for rank, student, name, score in values)
-        app.status(f"共 {len(values)} 人参与排名")
+    def class_selected(_event=None):
+        items = app.records("courses", group.value()) if group.value() else []
+        course.set_options(named_choices(items), course.value())
+        refresh()
 
-    def statistics():
-        info = app.reports("statistics", selected_class(), selected_course())
-        students, recorded, missing, average, high, low, pass_rate, bands, passed, failed = info
-        ranking_button.configure(style="TButton")
-        statistics_button.configure(style="Primary.TButton")
-        clear_output()
-        cards(output, [("已录人数", f"{recorded} / {students}"), ("缺失人数", missing), ("平均分", number(average)),
-                       ("最高 / 最低", f"{number(high)} / {number(low)}"),
-                       ("及格 / 不及格", f"{passed} / {failed}"),
-                       ("及格率", "—" if pass_rate is None else f"{pass_rate:.1%}")])
-        chart = tk.Canvas(output, background=WHITE, highlightthickness=1, highlightbackground=LINE, height=205)
-        chart.pack(fill="both", expand=True)
-        chart.bind("<Configure>", lambda event: draw_bands(chart, event.width, event.height, bands))
-        app.status(f"{class_choice.get()} · {course.get()}")
+    def select_mode(selected):
+        nonlocal mode
+        mode = selected
+        ranking_button.configure(style="Primary.TButton" if mode == "ranking" else "TButton")
+        statistics_button.configure(style="Primary.TButton" if mode == "statistics" else "TButton")
+        if mode == "statistics":
+            chart_button.pack(side="right", padx=(0, 8))
+        else:
+            chart_button.pack_forget()
+        refresh()
 
     def export_chart():
         class_id, course_id = selected_class(), selected_course()
         dialog = Dialog(app.root, "导出成绩图表")
-        kind = choose_field(dialog.body, "图表类型", 0, [("bar", "分数段柱状图"), ("pie", "成绩分布饼图")])
+        kind = choose_field(dialog.body, "图表类型", 0, [("bar", "分数段柱状图"), ("pie", "成绩分布饼图")], chart_type.get())
 
         def save():
             folder = filedialog.askdirectory(parent=dialog, initialdir=app.data_dir)
@@ -314,9 +363,15 @@ def page_analysis(app):
         dialog = Dialog(app.root, "导出班级报表")
         kind = choose_field(dialog.body, "报表内容", 0, [("class_grades", "班级全科成绩"),
             ("class_students", "班级名单"), ("ranking", "排名"),
-            ("statistics_all", "全班各科统计"), ("statistics", "当前科目统计")])
-        ttk.Label(dialog.body, text="排名沿用分析页的指标和顺序；单科报表沿用所选课程。", style="Subtitle.TLabel").grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=6)
+            ("statistics_all", "全班各科统计"), ("statistics", "当前科目统计")], "statistics" if mode == "statistics" else "ranking")
+        subject = choose_field(dialog.body, "课程", 1, course.options, course.value())
+
+        def update_scope(_event=None):
+            required = kind.value() == "statistics" or (kind.value() == "ranking" and metric.value() == "subject")
+            subject.configure(state="readonly" if required else "disabled")
+
+        kind.bind("<<ComboboxSelected>>", update_scope)
+        update_scope()
 
         def save():
             folder = filedialog.askdirectory(parent=dialog, initialdir=app.data_dir)
@@ -324,73 +379,182 @@ def page_analysis(app):
                 report = kind.value()
                 course_id = ""
                 if report == "statistics" or (report == "ranking" and metric.value() == "subject"):
-                    course_id = selected_course()
+                    course_id = subject.value()
+                    if not course_id:
+                        raise ValueError("请选择课程。")
                 report_kind = "statistics" if report == "statistics_all" else report
+                ranking = report_kind == "ranking"
                 paths = app.reports("export_text", report_kind, "", class_id, course_id,
-                                    metric.value(), order.value() == "asc", folder, ())
+                                    metric.value() if ranking else "total",
+                                    ranking and order.value() == "asc", folder, ())
                 dialog.destroy()
                 app.files_saved(paths)
 
         dialog.actions(2, "选择目录并导出", lambda: app.try_run(save, dialog))
 
-    class_choice.bind("<<ComboboxSelected>>", lambda _event: app.try_run(class_selected))
-    ranking_button = button(handling, "查询排名", lambda: app.try_run(ranking), True)
+    ranking_button = button(tabs, "班级排名", lambda: app.try_run(lambda: select_mode("ranking")), True)
     ranking_button.pack(side="left")
-    statistics_button = button(handling, "单科统计", lambda: app.try_run(statistics))
-    statistics_button.pack(side="left", padx=8)
-    button(handling, "导出图表", lambda: app.try_run(export_chart)).pack(side="left")
-    button(handling, "导出班级报表", lambda: app.try_run(export_class)).pack(side="left", padx=8)
+    statistics_button = button(tabs, "单科统计", lambda: app.try_run(lambda: select_mode("statistics")))
+    statistics_button.pack(side="left")
+    button(switch, "导出班级报表", lambda: app.try_run(export_class)).pack(side="right")
+    chart_button = button(switch, "导出图表", lambda: app.try_run(export_chart))
+    button(controls, "刷新", lambda: app.try_run(refresh)).pack(side="right")
+    group.bind("<<ComboboxSelected>>", lambda _: app.try_run(class_selected))
+    for control in (metric, order, course):
+        control.bind("<<ComboboxSelected>>", lambda _: app.try_run(refresh))
     class_selected()
-    if class_choice.value():
-        ranking()
-    else:
-        ttk.Label(output, text="暂无可查看的班级。", style="Subtitle.TLabel").pack(anchor="w", pady=15)
 
 
-def draw_bands(canvas, width, height, bands):
+def render_distribution(parent, info, chart_type):
+    students, recorded, missing, average, high, low, pass_rate, bands, passed, failed = info
+    border, content = panel(parent)
+    border.pack(fill="both", expand=True)
+    stats = ttk.Frame(content, style="Card.TFrame", padding=(22, 14))
+    stats.pack(side="right", fill="y")
+    tk.Frame(content, bg=LINE, width=1).pack(side="right", fill="y", pady=16)
+    stats.columnconfigure(1, weight=1)
+    rows = (("已录人数", f"{recorded} / {students}"), ("未录人数", str(missing)),
+            ("平均分", number(average)), ("最高分", number(high)), ("最低分", number(low)),
+            ("及格人数", str(passed)), ("不及格人数", str(failed)),
+            ("及格率", "—" if pass_rate is None else f"{pass_rate:.1%}"))
+    for index, (title, value) in enumerate(rows):
+        stats.rowconfigure(index, weight=1, uniform="stat")
+        ttk.Label(stats, text=title, style="CardMuted.TLabel").grid(row=index, column=0, sticky="w", padx=(0, 27))
+        ttk.Label(stats, text=value, style="Card.TLabel", font="TkHeadingFont",
+                  foreground=ACCENT if index in (2, 7) else INK).grid(row=index, column=1, sticky="e")
+    plot = ttk.Frame(content, style="Card.TFrame", padding=(20, 15, 20, 10))
+    plot.pack(fill="both", expand=True)
+    heading = ttk.Frame(plot, style="Card.TFrame")
+    heading.pack(fill="x")
+    ttk.Label(heading, text="成绩分布", style="CardSection.TLabel").pack(side="left")
+    graph = tk.Canvas(plot, background=WHITE, highlightthickness=0, width=1, height=1)
+    graph.pack(fill="both", expand=True, pady=(8, 0))
+
+    def redraw(_event=None):
+        for kind, control in views.items():
+            control.configure(style="Link.TButton" if kind == chart_type.get() else "Quiet.TButton")
+        draw_bands(graph, bands, pie=chart_type.get() == "pie")
+
+    def choose(kind):
+        chart_type.set(kind)
+        redraw()
+
+    views = {}
+    for kind, title in (("pie", "饼图"), ("bar", "柱状图")):
+        control = button(heading, title, lambda kind=kind: choose(kind))
+        control.pack(side="right", padx=(8, 0))
+        views[kind] = control
+    graph.bind("<Configure>", redraw)
+
+
+BAND_COLORS = ("#bd624c", "#d39543", "#4c9b92", "#487fbc", "#234f8d")
+
+
+def draw_bands(canvas, bands, *, pie=False):
     canvas.delete("all")
-    if not bands or width < 240 or height < 105:
+    width, height = canvas.winfo_width(), canvas.winfo_height()
+    if width < 100 or height < 90:
         return
-    compact = height < 165
-    left, right = 55, width - 24
-    top, bottom = (53, height - 31) if compact else (71, height - 42)
-    count_peak = max(1, *(count for _, _, _, count in bands))
-    heading = "TkHeadingFont" if compact else "SgmSectionFont"
-    canvas.create_text(18, 10, text="分数段分布", anchor="nw", fill=INK, font=heading)
-    canvas.create_text(right, 12, text="单位：人", anchor="ne", fill=MUTED, font="SgmCaptionFont")
-    for tick in sorted({0, count_peak // 2, count_peak}):
-        y = bottom - (bottom - top) * tick / count_peak
-        canvas.create_line(left, y, right, y, fill=LINE, dash=(4, 4) if tick else ())
+    total = sum(count for _, _, _, count in bands)
+    if not total:
+        canvas.create_text(width / 2, height / 2, text="当前课程还没有成绩", fill=MUTED, font="TkDefaultFont")
+        return
+    if pie:
+        diameter = min(width * .5, height - 36)
+        x, y = width * .29, height / 2
+        radius = diameter / 2
+        start = 90
+        step = min(height / len(bands), 44)
+        for i, ((low, high, closed, count), color) in enumerate(zip(bands, BAND_COLORS)):
+            extent = 360 * count / total
+            rect = (x - radius, y - radius, x + radius, y + radius)
+            if count == total:
+                canvas.create_oval(*rect, outline="", fill=color)
+            elif count:
+                canvas.create_arc(*rect, start=start, extent=-extent, outline=WHITE, width=2, fill=color)
+            start -= extent
+            key_y = y + (i - (len(bands) - 1) / 2) * step
+            key_x = width * .59
+            canvas.create_rectangle(key_x, key_y - 5, key_x + 10, key_y + 5, fill=color, outline="")
+            label = f"[{low:g}, {high:g}{']' if closed else ')'}"
+            canvas.create_text(key_x + 19, key_y, text=label, anchor="w", fill=INK, font="SgmCaptionFont")
+            canvas.create_text(width - 6, key_y, text=f"{count / total:.0%}", anchor="e", fill=INK, font="TkHeadingFont")
+        return
+    left, right = 35, width - 6
+    top, bottom = 42, height - 44
+    peak = max(count for _, _, _, count in bands)
+    interval = max(1, math.ceil(peak / 4))
+    ceiling = math.ceil(peak / interval) * interval
+    for tick in range(0, ceiling + 1, interval):
+        y = bottom - (bottom - top) * tick / ceiling
+        canvas.create_line(left, y, right, y, fill=LINE)
         canvas.create_text(left - 10, y, text=str(tick), anchor="e", fill=MUTED, font="SgmCaptionFont")
     band_width = (right - left) / len(bands)
-    for i, (low, high, include_upper, count) in enumerate(bands):
-        center = left + band_width * (i + 0.5)
-        bar_height = (bottom - top) * count / count_peak
-        bar_end = bottom - bar_height
+    for i, (low, high, closed, count) in enumerate(bands):
+        center = left + band_width * (i + .5)
+        bar_end = bottom - (bottom - top) * count / ceiling
+        half = min(39, band_width * .24)
         if count:
-            canvas.create_rectangle(center - band_width * 0.24, bar_end, center + band_width * 0.24, bottom,
-                                    fill=ACCENT if count == count_peak else "#76b3a8", outline="")
-        canvas.create_text(center, bar_end - 8, anchor="s", text=str(count), fill=INK, font="TkHeadingFont")
-        canvas.create_text(center, bottom + (6 if compact else 11), anchor="n",
-                           text=f"[{low:g}, {high:g}{']' if include_upper else ')'}",
+            canvas.create_rectangle(center - half, bar_end, center + half, bottom,
+                                    fill=ACCENT if count == peak else "#729bcb", outline="")
+        canvas.create_text(center, bar_end - 5, anchor="s", text=f"{count} 人", fill=INK, font="TkHeadingFont")
+        canvas.create_text(center, bottom + 9, anchor="n", text=f"[{low:g}, {high:g}{']' if closed else ')'}",
                            fill=MUTED, font="SgmCaptionFont")
 
 
+AUDIT_ACTIONS = {
+    "auth.login": "登录", "auth.logout": "退出登录", "auth.password_change": "修改密码",
+    "account.initialize_admin": "初始化管理员", "account.create": "创建账号",
+    "account.delete": "删除账号", "account.enable": "启用账号", "account.disable": "禁用账号",
+    "account.list": "查看账号", "account.reset_password": "重置密码",
+    "student.search": "查询学生", "student.get": "查看学生", "student.create": "新增学生",
+    "student.delete": "删除学生", "student.update": "修改学生资料",
+    "class.list": "查询班级", "class.save": "保存班级", "class.delete": "删除班级",
+    "teacher.list": "查询教师", "teacher.save": "保存教师", "teacher.delete": "删除教师",
+    "course.list": "查询课程", "course.save": "保存课程", "course.delete": "删除课程",
+    "grade.list": "查看成绩", "grade.upsert": "保存成绩", "grade.delete": "删除成绩",
+    "grade.import": "批量导入成绩", "analytics.rank": "查询排名", "analytics.summary": "个人汇总",
+    "analytics.statistics": "查看统计", "report.export": "导出报表", "chart.export": "导出图表",
+    "audit.query": "查询日志", "audit.clear": "清空日志", "backup.create": "创建备份",
+    "backup.restore": "恢复备份",
+}
+
+AUDIT_TARGETS = {"accounts": "全部账号", "audit": "日志", "database": "数据库", "grades": "成绩"}
+
+
 def page_audit(app):
-    title = "个人登录记录" if app.role == "student" else "操作日志"
-    body = app.page(title)
+    personal = app.role == "student"
+    body = app.page("登录记录" if personal else "操作日志")
     controls = toolbar(body)
-    headings = ("时间", "用户名", "账号 ID", "角色", "动作", "对象", "结果", "说明")
-    grid = Grid(body, headings, widths=(165, 108, 94, 80, 163, 94, 72, 180))
+    headings = ("时间", "用户名", "角色", "操作", "对象", "结果")
+    grid = Grid(body, headings, widths=(150, 140, 84, 132, 109, 68))
     grid.pack(fill="both", expand=True)
     filters = [""] * 5
+    records = []
 
     def refresh():
-        records = app.reports("audit", *filters)
-        grid.replace((timestamp.replace("T", " ", 1), username, account_id or "—", ROLE_NAMES.get(role, "未知"),
-                      action, target, "成功" if result == 0 else "失败", audit_description(result, description))
-                     for timestamp, username, account_id, role, action, target, result, description in records)
-        app.status(f"{len(records)} 条日志")
+        records[:] = reversed(app.reports("audit", *filters))
+        grid.replace((timestamp[5:19].replace("T", " ", 1), username,
+                      ROLE_NAMES.get(role, "未知"), AUDIT_ACTIONS.get(action, action),
+                      AUDIT_TARGETS.get(target, target) or "—", "成功" if result == 0 else "失败")
+                     for timestamp, username, _, role, action, target, result, _ in records)
+        app.status(f"{len(records)} 条记录    双击可查看详情")
+
+    def details():
+        index = int(grid.tree.selection()[0])
+        time, username, account_id, role, action, target, result, detail = records[index]
+        dialog = Dialog(app.root, "日志详情")
+        values = (("时间", time), ("操作人", f"{username}    {ROLE_NAMES.get(role, '未知')}"),
+                  ("账号 ID", account_id or "—"), ("操作", AUDIT_ACTIONS.get(action, action)),
+                  ("动作代码", action), ("对象", target or "—"),
+                  ("结果", ERROR_NAMES[result] if 0 <= result < len(ERROR_NAMES) else str(result)),
+                  ("说明", audit_description(result, detail) or "—"))
+        for i, (label, value) in enumerate(values):
+            ttk.Label(dialog.body, text=label, style="Subtitle.TLabel").grid(row=i, column=0, sticky="nw", padx=(0, 20), pady=4)
+            ttk.Label(dialog.body, text=value, wraplength=400, justify="left").grid(row=i, column=1, sticky="w", pady=4)
+        button(dialog.body, "关闭", dialog.destroy).grid(row=len(values), column=1, sticky="e", pady=(12, 0))
+
+    grid.on_open(details)
 
     def filter_dialog():
         dialog = Dialog(app.root, "筛选日志", width=575)
@@ -403,9 +567,14 @@ def page_audit(app):
             row=5, column=0, columnspan=2, sticky="w", pady=(7, 0))
 
         def apply():
+            previous = filters[:]
             for i, value in values.items():
                 filters[i] = value.get().strip()
-            refresh()
+            try:
+                refresh()
+            except (RuntimeError, ValueError):
+                filters[:] = previous
+                raise
             dialog.destroy()
 
         dialog.actions(6, "应用筛选", lambda: app.try_run(apply, dialog))
@@ -441,11 +610,12 @@ def audit_description(result, detail):
 
 
 def page_backups(app):
-    body = app.page("备份与恢复", "备份与恢复使用已有的状态文件格式。")
+    body = app.page("备份与恢复")
     card = ttk.Frame(body, style="Card.TFrame", padding=24)
     card.pack(fill="x")
     ttk.Label(card, text="当前数据目录", style="CardMuted.TLabel").pack(anchor="w")
-    ttk.Label(card, text=str(app.data_dir), style="Card.TLabel", wraplength=750).pack(anchor="w", pady=(4, 18))
+    location = ttk.Label(card, text=str(app.data_dir), style="Card.TLabel", wraplength=620, justify="left")
+    location.pack(anchor="w", pady=(4, 18))
     buttons = ttk.Frame(card, style="Card.TFrame")
     buttons.pack(anchor="w")
 

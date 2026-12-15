@@ -5,13 +5,20 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-from secrets import token_urlsafe
+from secrets import randbelow, token_urlsafe
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp
 
 MARKER = ".sgm-defense-demo.json"
 ROLES = ("admin", "teacher", "student")
 ROLE_LABELS = {"admin": "管理员", "teacher": "教师 T001", "student": "学生 S001"}
+TEACHERS = (("T001", "李文清"), ("T002", "何志远"))
+CLASSES = (("C01", "计科一班", "T001"), ("C02", "计科二班", "T002"))
+STUDENTS = (
+    ("S001", "林悦", "女", "C01"), ("S002", "陈子航", "男", "C01"),
+    ("S003", "宋雨桐", "女", "C01"), ("S004", "周扬", "男", "C01"),
+    ("S005", "徐嘉宁", "女", "C02"),
+)
 APP_DIR = Path(__file__).resolve().parent
 PROJECT = APP_DIR.parents[3]
 
@@ -119,24 +126,23 @@ def prepare(directory, example_file):
         def call(area, action, *args):
             return bridge.call(database, area, action, args)
 
-        admin = ("demo_admin", token_urlsafe(18))
+        # Only the three local demo shortcuts share a short, per-dataset password.
+        demo_password = f"demo{randbelow(10000):04d}"
+        admin = ("demo_admin", demo_password)
         initial_admin = token_urlsafe(18)
         call("account", "initialize", admin[0], initial_admin)
         call("account", "login", admin[0], initial_admin)
         call("account", "change_password", initial_admin, admin[1])
         call("account", "login", *admin)
 
-        for teacher_id, name in (("T001", "示例教师甲"), ("T002", "示例教师乙")):
+        for teacher_id, name in TEACHERS:
             call("records", "save_teacher", teacher_id, name, "", False)
         for course_id, name in (("CPP", "C++程序设计"), ("MATH", "数学")):
             call("records", "save_course", course_id, name, 1.0, False)
-        for class_id, name, teacher in (("C01", "示例一班", "T001"), ("C02", "示例二班", "T002")):
+        for class_id, name, teacher in CLASSES:
             call("records", "save_class", class_id, name, teacher, ("CPP", "MATH"), False)
-        for student_id, name, class_id in (
-            ("S001", "示例甲", "C01"), ("S002", "示例乙", "C01"), ("S003", "示例丙", "C01"),
-            ("S004", "示例丁", "C01"), ("S005", "示例戊", "C02"),
-        ):
-            call("records", "save_student", student_id, name, "未填写", "2026", class_id, "", False)
+        for student_id, name, gender, class_id in STUDENTS:
+            call("records", "save_student", student_id, name, gender, "2026", class_id, "", False)
 
         people = (("T001", "teacher"), ("T002", "teacher"),
                   ("S001", "student"), ("S002", "student"), ("S003", "student"))
@@ -153,7 +159,7 @@ def prepare(directory, example_file):
         accounts = {"admin": admin}
         call("account", "logout")
         for key, username, role, _, first in batch:
-            password = token_urlsafe(18)
+            password = demo_password if key in {"S001", "T001"} else token_urlsafe(18)
             call("account", "login", username, first)
             call("account", "change_password", first, password)
             if key in {"S001", "T001"}:

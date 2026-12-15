@@ -1,4 +1,5 @@
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,33 +8,26 @@ from tkinter import filedialog, messagebox, ttk
 
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[3]
-sys.path.insert(0, str(HERE / "build"))
-import _sgm_desktop as bridge
+if sys.platform == "win32":
+    import windows_bridge as bridge
+    from windows_bridge import restore_initial_demo
+else:
+    sys.path.insert(0, str(HERE / "build"))
+    import _sgm_desktop as bridge
+    from demo import restore_initial_demo
 
-from demo import DemoPreset, ROLE_LABELS, ROLES, restore_initial_demo
+from demo import DemoPreset, ROLE_LABELS, ROLES
+from campus import NavigationButton, RoleButton, book, campus
 from management import page_accounts, page_records
 from reports import page_analysis, page_audit, page_backups, page_grades, page_profile, page_summary
-from widgets import (ACCENT, DISPLAY_SIZES, NAV, ROLE_NAMES, WHITE, Choice, Dialog, button,
-                     configure_styles, field, set_display_size)
-
-WORKBENCH_SECTIONS = {
-    "admin": (
-        ("基础档案", ("教师档案", "学生档案", "班级管理", "课程管理")),
-        ("成绩与报表", ("成绩录入", "成绩分析")),
-        ("账号与维护", ("账号管理", "操作日志", "备份与恢复")),
-    ),
-    "teacher": (
-        ("本班资料", ("学生档案",)),
-        ("成绩与报表", ("成绩录入", "成绩分析")),
-        ("操作记录", ("操作日志",)),
-    ),
-    "student": (
-        ("个人信息", ("个人资料", "登录记录")),
-        ("成绩与名次", ("我的成绩",)),
-    ),
-}
+from widgets import (ACCENT, DISPLAY_SIZES, INK, LINE, NAV, ROLE_NAMES, WHITE,
+                     Dialog, button, configure_styles, field, link, set_display_size)
 
 MESSAGES = {
+    "operation is outside this account's permissions": "当前账号没有此项操作权限。",
+    "change the initial password first": "请先修改初始密码。",
+    "cannot disable the current account": "当前登录的账号不能被禁用。",
+    "cannot delete the current account": "当前登录的账号不能被删除。",
     "invalid username or password": "用户名或密码有误，请重新输入。",
     "invalid credentials": "用户名或密码有误，请重新输入。",
     "incorrect current password": "当前密码有误，请填写本次登录使用的密码。",
@@ -82,8 +76,10 @@ class Desktop:
         self.student_id = ""
         self.username = ""
         self.notice = tk.StringVar(root)
+        self.page_title = tk.StringVar(root)
         self.text_size = 13 if self.demo else 11
-        self.root.title("成绩管理系统 · 答辩演示" if self.demo else "成绩管理系统")
+        self.size_option = tk.IntVar(root, value=self.text_size)
+        self.root.title("学生成绩管理系统 · 演示" if self.demo else "学生成绩管理系统")
         width = min(1280, max(960, self.root.winfo_screenwidth() - 80))
         height = min(820, max(640, self.root.winfo_screenheight() - 92))
         self.root.geometry(f"{width}x{height}")
@@ -108,7 +104,7 @@ class Desktop:
         bar = getattr(self, "status_bar", None)
         if bar is not None and bar.winfo_exists():
             if message:
-                bar.pack(fill="x", pady=(9, 0))
+                bar.pack(fill="x", side="bottom", before=self.content, pady=(10, 0))
             else:
                 bar.pack_forget()
 
@@ -121,8 +117,13 @@ class Desktop:
             messagebox.showerror("操作失败", message, parent=owner)
             return None
 
-    def open_data(self, note=""):
+    def close_data(self):
+        if self.database is not None and sys.platform == "win32":
+            self.database.close()
         self.database = None
+
+    def open_data(self, note=""):
+        self.close_data()
         self.active = False
         error = ""
         try:
@@ -146,41 +147,37 @@ class Desktop:
 
     def login_screen(self, note="", *, manual=False):
         self.active = False
-        self.role = ""
-        self.student_id = ""
+        self.role = self.student_id = self.username = ""
         self.clear_window()
         self.status("")
-        shell = ttk.Frame(self.root, padding=36)
-        shell.pack(fill="both", expand=True)
-        card = ttk.Frame(shell, style="Card.TFrame", padding=(34, 26))
-        card.place(relx=0.5, rely=0.46, anchor="center", width=580)
-        tk.Frame(card, background=ACCENT, height=4).pack(fill="x", pady=(0, 15))
-        content = ttk.Frame(card, style="Card.TFrame")
-        content.pack(fill="both")
+        campus(self.root).place(x=0, y=0, relwidth=.46, relheight=1)
+        sheet = ttk.Frame(self.root, style="Card.TFrame")
+        sheet.place(relx=.46, y=0, relwidth=.54, relheight=1)
+        content = ttk.Frame(sheet, style="Card.TFrame")
+        content.place(relx=.5, rely=.49, anchor="center", relwidth=.74)
         content.columnconfigure(1, weight=1)
-        ttk.Label(content, text="成绩管理系统", style="CardTitle.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
         first_use = self.database is not None and self.accounts("needs_admin")
-        caption = "首次使用 · 创建管理员" if first_use else "使用学校账号登录"
-        if self.demo and not first_use and not manual:
-            caption = "选择账号登录"
+        quick = self.demo and self.database is not None and not first_use and not manual
         if self.database is None:
-            caption = "打开数据目录"
-        ttk.Label(content, text=caption, style="CardMuted.TLabel").grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(0, 10))
+            heading = "打开数据目录"
+        elif first_use:
+            heading = "创建管理员账号"
+        else:
+            heading = "选择登录身份" if quick else "账号登录"
+        ttk.Label(content, text=heading, style="CardTitle.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 20))
         if note:
-            ttk.Label(content, text=note, style="CardMuted.TLabel", wraplength=446, justify="left").grid(
-                row=2, column=0, columnspan=2, sticky="w", pady=(0, 8))
-
-        if self.demo and self.database is not None and not first_use and not manual:
+            ttk.Label(content, text=note, style="CardMuted.TLabel", wraplength=350, justify="left").grid(
+                row=1, column=0, columnspan=2, sticky="w", pady=(0, 14))
+        if quick:
             self.demo_menu(content)
             return
         if self.database is None:
-            button(content, "重新打开数据", self.open_data, True).grid(row=6, column=1, sticky="e", pady=(12, 10))
+            button(content, "重新打开数据", self.open_data, True).grid(row=6, column=0, columnspan=2, sticky="ew")
         else:
             username = field(content, "用户名", 3)
             password = field(content, "初始密码" if first_use else "密码", 4, secret=True)
-            repeated = field(content, "确认初始密码", 5, secret=True) if first_use else None
+            repeated = field(content, "确认密码", 5, secret=True) if first_use else None
 
             def submit():
                 entered_user = username.get().strip()
@@ -190,6 +187,8 @@ class Desktop:
                 if first_use:
                     if entered_password != repeated.get():
                         raise ValueError("两次输入的密码不同。")
+                    if not 8 <= len(entered_password.encode("utf-8")) <= 64:
+                        raise ValueError("初始密码需要 8 至 64 字节。")
                     self.accounts("initialize", entered_user, entered_password)
                     self.login_screen("管理员已创建。请登录并完成首次改密。")
                 else:
@@ -198,32 +197,27 @@ class Desktop:
                     self.signed_in(account)
 
             button(content, "创建管理员" if first_use else "登录", lambda: self.try_run(submit), True).grid(
-                row=6, column=1, sticky="e", pady=(12, 10))
+                row=6, column=0, columnspan=2, sticky="ew", pady=(18, 12))
             entries = [child for child in content.winfo_children() if isinstance(child, ttk.Entry)]
             for entry in entries:
                 entry.bind("<Return>", lambda _event: self.try_run(submit))
-            if entries:
-                entries[0].focus_set()
-
-        ttk.Label(content, text=f"数据目录  {self.data_dir}", style="CardMuted.TLabel", wraplength=350).grid(
-            row=7, column=0, columnspan=2, sticky="w", pady=(8, 5))
+            entries[0].focus_set()
         if not self.demo:
-            button(content, "切换数据目录", self.pick_directory).grid(row=8, column=0, sticky="w", pady=(3, 0))
+            ttk.Label(content, text=str(self.data_dir), style="CardMuted.TLabel", wraplength=340).grid(
+                row=7, column=0, columnspan=2, sticky="w", pady=(8, 5))
+            link(content, "切换数据目录", self.pick_directory).grid(row=8, column=0, columnspan=2, sticky="w")
         elif manual:
-            button(content, "返回快捷登录", self.login_screen).grid(row=8, column=0, sticky="w", pady=(3, 0))
+            link(content, "返回快捷登录", self.login_screen).grid(row=8, column=0, columnspan=2, sticky="w")
 
     def demo_menu(self, content):
-        strip = ttk.Frame(content, style="Card.TFrame")
-        strip.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 20))
-        for col, role in enumerate(ROLES):
-            strip.columnconfigure(col, weight=1)
-            ttk.Button(strip, text=ROLE_LABELS[role], style="DemoRole.TButton",
-                command=lambda role=role: self.try_run(lambda: self.demo_sign_in(role))).grid(
-                    row=0, column=col, sticky="ew", padx=(0, 7) if col < 2 else 0)
+        for i, role in enumerate(ROLES):
+            command = lambda role=role: self.try_run(lambda: self.demo_sign_in(role))
+            RoleButton(content, role, ROLE_NAMES[role], self.demo.accounts[role][0], command).grid(
+                row=i + 2, column=0, columnspan=2, sticky="ew", pady=(0, 12))
         actions = ttk.Frame(content, style="Card.TFrame")
-        actions.grid(row=4, column=0, columnspan=2, sticky="ew")
-        button(actions, "使用用户名登录", lambda: self.login_screen(manual=True)).pack(side="left")
-        button(actions, "还原演示数据", lambda: self.try_run(self.reset_demo)).pack(side="right")
+        actions.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        link(actions, "使用用户名登录", lambda: self.login_screen(manual=True)).pack(side="left")
+        link(actions, "还原演示数据", lambda: self.try_run(self.reset_demo), quiet=True).pack(side="right")
 
     def demo_sign_in(self, role):
         if self.active and self.role == role:
@@ -240,7 +234,7 @@ class Desktop:
             return
         if not messagebox.askyesno("还原演示数据", "恢复答辩样例的初始档案、账号和成绩？", parent=self.root):
             return
-        message = "演示数据已恢复，可以开始下一轮。"
+        message = "已恢复初始账号和成绩。"
         try:
             self.accounts("login", *self.demo.accounts["admin"])
         except RuntimeError as error:
@@ -248,7 +242,7 @@ class Desktop:
                 raise
             if legacy_console_running(self.data_dir):
                 raise RuntimeError("请先关闭正在使用此演示库的终端程序。") from error
-            self.database = None
+            self.close_data()
             note = ""
             try:
                 restore_initial_demo(self.data_dir)
@@ -288,6 +282,8 @@ class Desktop:
         def save():
             if password.get() != repeat.get():
                 raise ValueError("两次输入的新密码不同。")
+            if not 8 <= len(password.get().encode("utf-8")) <= 64:
+                raise ValueError("新密码需要 8 至 64 字节。")
             self.accounts("change_password", current.get(), password.get())
             dialog.destroy()
             self.login_screen("密码已更新，请使用新密码登录。", manual=bool(self.demo))
@@ -296,85 +292,101 @@ class Desktop:
 
     def workspace(self):
         self.clear_window()
-        sidebar = tk.Frame(self.root, width=198, bg=NAV, padx=13, pady=19)
+        sidebar = tk.Frame(self.root, width=186, bg=NAV)
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
-        tk.Label(sidebar, text="成绩管理", font="SgmValueFont", bg=NAV, fg=WHITE, anchor="w").pack(fill="x", padx=10)
-        tk.Label(sidebar, text=ROLE_NAMES[self.role], font="TkDefaultFont", bg=NAV, fg="#b1cbdb", anchor="w").pack(
-            fill="x", padx=10, pady=(4, 19))
-        main = ttk.Frame(self.root, padding=(23, 15, 23, 10))
+        brand = tk.Frame(sidebar, bg=NAV, height=80)
+        brand.pack(fill="x")
+        logo = tk.Canvas(brand, width=35, height=32, bg=NAV, highlightthickness=0)
+        logo.place(x=24, rely=.5, anchor="w")
+        book(logo, 1, 1, .92)
+        tk.Label(brand, text="成绩管理", font="SgmSectionFont", bg=NAV, fg=WHITE).place(
+            x=66, rely=.5, anchor="w")
+
+        account = tk.Frame(sidebar, bg=NAV)
+        account.pack(side="bottom", fill="x", padx=22, pady=(8, 18))
+        tk.Frame(account, bg="#35516f", height=1).pack(fill="x", pady=(0, 13))
+        tk.Label(account, text=ROLE_NAMES[self.role], bg=NAV, fg=WHITE, font="TkHeadingFont").pack(anchor="w")
+        tk.Label(account, text=self.username, bg=NAV, fg="#b9cce1", font="SgmCaptionFont").pack(anchor="w")
+
+        main = ttk.Frame(self.root)
         main.pack(side="left", fill="both", expand=True)
-        top = ttk.Frame(main, style="Card.TFrame", padding=(13, 9))
-        top.pack(fill="x", pady=(0, 13))
-        ttk.Label(top, text=f"{self.username}  ·  {self.account_id}", style="CardMuted.TLabel").pack(side="left")
-        ttk.Button(top, text="退出登录", width=0, command=self.logout).pack(side="right")
-        ttk.Button(top, text="修改密码", width=0, command=self.password_dialog).pack(side="right", padx=6)
+        header = ttk.Frame(main, style="Card.TFrame", padding=(28, 16, 22, 16))
+        header.pack(fill="x")
+        ttk.Label(header, textvariable=self.page_title, style="CardTitle.TLabel").pack(side="left")
+        tk.Frame(main, bg=LINE, height=1).pack(fill="x")
+        self.header_menus(header)
+        body = ttk.Frame(main, padding=(26, 24, 26, 14))
+        body.pack(fill="both", expand=True)
+        self.content = ttk.Frame(body)
+        self.content.pack(fill="both", expand=True)
+        self.status_bar = ttk.Label(body, textvariable=self.notice, style="Status.TLabel")
+
+        if self.role == "admin":
+            sections = [
+                [("学生档案", lambda: page_records(self, "students")),
+                 ("教师档案", lambda: page_records(self, "teachers")),
+                 ("班级管理", lambda: page_records(self, "classes")),
+                 ("课程管理", lambda: page_records(self, "courses"))],
+                [("成绩录入", lambda: page_grades(self)), ("成绩分析", lambda: page_analysis(self))],
+                [("账号管理", lambda: page_accounts(self)), ("操作日志", lambda: page_audit(self)),
+                 ("备份与恢复", lambda: page_backups(self))],
+            ]
+        elif self.role == "teacher":
+            sections = [
+                [("成绩录入", lambda: page_grades(self)), ("成绩分析", lambda: page_analysis(self)),
+                 ("学生档案", lambda: page_records(self, "students"))],
+                [("操作日志", lambda: page_audit(self))],
+            ]
+        else:
+            sections = [[("我的成绩", lambda: page_summary(self)), ("个人资料", lambda: page_profile(self)),
+                         ("登录记录", lambda: page_audit(self))]]
+
+        navigation = {}
+
+        def select(label, page):
+            for name, item in navigation.items():
+                item.activate(name == label)
+            self.status("")
+            self.try_run(page)
+
+        for index, group in enumerate(sections):
+            if index:
+                tk.Frame(sidebar, bg="#35516f", height=1).pack(fill="x", padx=23, pady=10)
+            for label, page in group:
+                item = NavigationButton(sidebar, label, lambda label=label, page=page: select(label, page))
+                item.pack(fill="x", padx=10, pady=1)
+                navigation[label] = item
+        select(*sections[0][0])
+
+    def header_menus(self, header):
+        def dropdown(label):
+            control = ttk.Menubutton(header, text=label, direction="below", cursor="hand2")
+            menu = tk.Menu(control, tearoff=False, font="TkMenuFont", background=WHITE, foreground=INK,
+                           activebackground=ACCENT, activeforeground=WHITE, borderwidth=1, relief="solid")
+            control.configure(menu=menu)
+            control.pack(side="right", padx=(6, 0))
+            return menu
+
+        link(header, "退出登录", self.logout, quiet=True).pack(side="right", padx=(8, 0))
         if self.demo:
-            switch = ttk.Menubutton(top, text="切换身份", direction="below", width=0)
-            switch.pack(side="right", padx=(6, 0))
-            choices = tk.Menu(switch, tearoff=False, font="TkMenuFont")
+            choices = dropdown("切换身份")
             for role in ROLES:
                 choices.add_command(label=ROLE_LABELS[role],
                                     command=lambda role=role: self.try_run(lambda: self.demo_sign_in(role)),
                                     state="disabled" if self.role == role else "normal")
             choices.add_separator()
             choices.add_command(label="使用用户名登录", command=lambda: self.logout(manual=True))
-            switch.configure(menu=choices)
-        label = "退出全屏" if self.root.attributes("-fullscreen") else "全屏"
-        self.fullscreen_button = ttk.Button(top, text=label, width=0, command=self.toggle_fullscreen)
-        self.fullscreen_button.pack(side="right", padx=(7, 0))
-        size = Choice(top, DISPLAY_SIZES, str(self.text_size), width=5)
-        size.pack(side="right")
-        ttk.Label(top, text="字号", style="CardMuted.TLabel").pack(side="right", padx=(9, 6))
-        size.bind("<<ComboboxSelected>>", lambda _event: self.change_font_size(size.value()))
-        self.content = ttk.Frame(main)
-        self.content.pack(fill="both", expand=True, pady=(15, 0))
-        self.status_bar = ttk.Label(main, textvariable=self.notice, style="Status.TLabel")
-        if self.role == "admin":
-            pages = [
-                ("教师档案", lambda: page_records(self, "teachers")),
-                ("班级管理", lambda: page_records(self, "classes")),
-                ("课程管理", lambda: page_records(self, "courses")),
-                ("学生档案", lambda: page_records(self, "students")),
-                ("账号管理", lambda: page_accounts(self)),
-                ("成绩录入", lambda: page_grades(self)),
-                ("成绩分析", lambda: page_analysis(self)),
-                ("操作日志", lambda: page_audit(self)),
-                ("备份与恢复", lambda: page_backups(self)),
-            ]
-        elif self.role == "teacher":
-            pages = [("成绩录入", lambda: page_grades(self)), ("学生档案", lambda: page_records(self, "students")),
-                     ("成绩分析", lambda: page_analysis(self)), ("操作日志", lambda: page_audit(self))]
-        else:
-            pages = [("我的成绩", lambda: page_summary(self)), ("个人资料", lambda: page_profile(self)),
-                     ("登录记录", lambda: page_audit(self))]
-        navigation = {}
 
-        def select(label, page):
-            for name, item in navigation.items():
-                item.configure(style="NavActive.TButton" if name == label else "Nav.TButton")
-            self.status("")
-            self.try_run(page)
-
-        actions = dict(pages)
-        pages.insert(0, ("工作台", lambda: self.workbench(actions, select)))
-        for label, page in pages:
-            item = ttk.Button(sidebar, text=label, style="Nav.TButton",
-                              command=lambda label=label, page=page: select(label, page))
-            item.pack(fill="x", pady=2)
-            navigation[label] = item
-        select(*pages[0])
-
-    def workbench(self, actions, select):
-        body = self.page("工作台")
-        for column, (group, labels) in enumerate(WORKBENCH_SECTIONS[self.role]):
-            panel = ttk.Frame(body, style="Card.TFrame", padding=(16, 14))
-            panel.grid(row=0, column=column, sticky="nsew", padx=(0, 10))
-            body.columnconfigure(column, weight=1, uniform="workbench")
-            ttk.Label(panel, text=group, style="CardSection.TLabel").pack(anchor="w", pady=(1, 12))
-            for label in labels:
-                ttk.Button(panel, text=label, style="Workspace.TButton",
-                           command=lambda label=label: select(label, actions[label])).pack(fill="x", pady=(0, 7))
+        self.display_menu = dropdown("显示")
+        self.display_menu.add_command(label="全屏", command=self.toggle_fullscreen, accelerator="F11")
+        if self.root.attributes("-fullscreen"):
+            self.display_menu.entryconfigure(0, label="退出全屏")
+        self.display_menu.add_separator()
+        for size, label in DISPLAY_SIZES:
+            self.display_menu.add_radiobutton(label=label, value=size, variable=self.size_option,
+                                              command=lambda value=size: self.change_font_size(value))
+        link(header, "修改密码", self.password_dialog, quiet=True).pack(side="right", padx=(0, 4))
 
     def change_font_size(self, size):
         self.text_size = int(size)
@@ -382,9 +394,9 @@ class Desktop:
 
     def set_fullscreen(self, enabled):
         self.root.attributes("-fullscreen", enabled)
-        button_widget = getattr(self, "fullscreen_button", None)
-        if button_widget is not None and button_widget.winfo_exists():
-            button_widget.configure(text="退出全屏" if enabled else "全屏")
+        menu = getattr(self, "display_menu", None)
+        if menu is not None and menu.winfo_exists():
+            menu.entryconfigure(0, label="退出全屏" if enabled else "全屏")
 
     def toggle_fullscreen(self, _event=None):
         self.set_fullscreen(not self.root.attributes("-fullscreen"))
@@ -394,18 +406,11 @@ class Desktop:
         if self.root.attributes("-fullscreen"):
             self.set_fullscreen(False)
 
-    def page(self, title, summary=""):
+    def page(self, title):
         for child in self.content.winfo_children():
             child.destroy()
-        heading = ttk.Frame(self.content)
-        heading.pack(fill="x", pady=(0, 4))
-        tk.Frame(heading, background=ACCENT, width=4).pack(side="left", fill="y", padx=(0, 11), pady=3)
-        ttk.Label(heading, text=title, style="Title.TLabel").pack(side="left")
-        if summary:
-            ttk.Label(self.content, text=summary, style="Subtitle.TLabel").pack(anchor="w", pady=(0, 7))
-        body = ttk.Frame(self.content)
-        body.pack(fill="both", expand=True, pady=(8, 0))
-        return body
+        self.page_title.set(title)
+        return self.content
 
     def files_saved(self, paths, parent=None):
         if not paths:
@@ -416,7 +421,9 @@ class Desktop:
         owner = parent or self.root
         directory = str(Path(paths[0]).parent)
         if messagebox.askyesno("保存完成", message + "\n\n打开所在目录？", parent=owner):
-            if sys.platform.startswith("linux") and Path("/mnt/wslg").exists():
+            if sys.platform == "win32":
+                os.startfile(directory)
+            elif sys.platform.startswith("linux") and Path("/mnt/wslg").exists():
                 windows_path = subprocess.check_output(["wslpath", "-w", directory], text=True).strip()
                 subprocess.Popen(["explorer.exe", windows_path])
             else:
@@ -436,7 +443,7 @@ class Desktop:
                 self.accounts("logout")
             except RuntimeError:
                 pass
-        self.database = None
+        self.close_data()
         self.root.destroy()
 
 
