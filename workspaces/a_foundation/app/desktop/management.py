@@ -5,9 +5,9 @@ from widgets import (ROLE_NAMES, Choice, Dialog, Grid, button, choose_field, fie
                      named_choices, toolbar)
 
 RECORDS = {
-    "students": ("学生档案", "学生", ("学号", "姓名", "性别", "年级", "班级编号", "联系方式")),
+    "students": ("学生档案", "学生", ("学号", "姓名", "性别", "年级", "班级", "联系方式")),
     "teachers": ("教师档案", "教师", ("教师编号", "姓名", "联系方式")),
-    "classes": ("班级管理", "班级", ("班级编号", "班级名称", "班主任编号", "课程编号")),
+    "classes": ("班级管理", "班级", ("班级编号", "班级名称", "班主任", "课程")),
     "courses": ("课程管理", "课程", ("课程编号", "课程名称", "学分")),
 }
 
@@ -16,28 +16,48 @@ def page_records(app, key):
     title, noun, headings = RECORDS[key]
     body = app.page(title)
     controls = toolbar(body)
-    grid = Grid(body, headings, multiple=app.role == "admin")
+    widths = (82, 100, 70, 86, 119, 198) if key == "students" else None
+    grid = Grid(body, headings, widths=widths, multiple=app.role == "admin")
     grid.pack(fill="both", expand=True)
     records = []
     query = tk.StringVar(body)
-    classes = None
     if key == "students":
-        classes = Choice(controls, [("", "全部班级"), *named_choices(app.records("classes"))], width=17)
-        classes.pack(side="left", padx=(0, 8))
-        lookup = ttk.Entry(controls, textvariable=query, width=18)
+        classes = Choice(controls, [], width=14)
+        classes.pack(side="left", padx=(0, 10))
+        classes.bind("<<ComboboxSelected>>", lambda _: app.try_run(refresh))
+        lookup = ttk.Entry(controls, textvariable=query, width=13)
         lookup.pack(side="left", padx=(0, 8))
-        lookup.bind("<Return>", lambda _event: app.try_run(refresh))
+        lookup.bind("<Return>", lambda _: app.try_run(refresh))
         button(controls, "查询", lambda: app.try_run(refresh)).pack(side="left")
+        hint = ttk.Label(lookup, text="学号或姓名", style="CardMuted.TLabel", cursor="xterm")
+        hint.bind("<Button-1>", lambda _: lookup.focus_set())
+        lookup.bind("<FocusIn>", lambda _: hint.place_forget())
+        lookup.bind("<FocusOut>", lambda _: hint.place(x=8, rely=.5, anchor="w") if not query.get() else None)
+        hint.place(x=8, rely=.5, anchor="w")
 
     def refresh():
         if key == "students":
+            groups = app.records("classes")
+            class_names = {row[0]: row[1] for row in groups}
+            classes.set_options([("", "全部班级"), *named_choices(groups)], classes.value())
             collection = app.records(key, classes.value(), query.get().strip())
         elif key == "courses":
             collection = app.records(key, "")
         else:
             collection = app.records(key)
         records[:] = collection
-        grid.replace([(*row[:3], ", ".join(row[3])) if key == "classes" else row for row in records])
+        if key in {"students", "teachers"}:
+            grid.tree["displaycolumns"] = "#all" if any(row[-1] for row in records) else grid.columns[:-1]
+        if key == "students":
+            grid.replace((*row[:4], class_names.get(row[4], row[4]), row[5] or "—") for row in records)
+        elif key == "classes":
+            teachers = {row[0]: row[1] for row in app.records("teachers")}
+            courses = {row[0]: row[1] for row in app.records("courses", "")}
+            grid.replace((cid, name, teachers.get(teacher, teacher),
+                          "、".join(courses.get(course, course) for course in subjects) or "—")
+                         for cid, name, teacher, subjects in records)
+        else:
+            grid.replace(tuple(value if value != "" else "—" for value in row) for row in records)
         app.status(f"{len(records)} 条{noun}档案" if key in {"students", "teachers"} else f"{len(records)} 条记录")
 
     def edit():
@@ -58,11 +78,12 @@ def page_records(app, key):
 
     if app.role == "admin":
         button(controls, f"新增{noun}", lambda: app.try_run(lambda: edit_record(app, key, None, refresh)), True).pack(side="right")
-        button(controls, "删除选中", lambda: app.try_run(remove)).pack(side="right", padx=(0, 8))
+        button(controls, "删除", lambda: app.try_run(remove)).pack(side="right", padx=(0, 8))
     if app.role == "admin" or key == "students":
-        button(controls, "修改选中", lambda: app.try_run(edit)).pack(side="right", padx=(0, 8))
-        grid.tree.bind("<Double-1>", lambda _event: app.try_run(edit))
-    button(controls, "刷新", lambda: app.try_run(refresh)).pack(side="right", padx=(0, 8))
+        button(controls, "修改", lambda: app.try_run(edit)).pack(side="right", padx=(0, 8))
+        grid.on_open(lambda: app.try_run(edit))
+    if key != "students":
+        button(controls, "刷新", lambda: app.try_run(refresh)).pack(side="left")
     refresh()
 
 
@@ -90,7 +111,12 @@ def edit_record(app, key, record, refresh):
         action_row = 3
     elif key == "courses":
         credits = field(frame, "学分", 2, rows[2] if editing else "1")
-        gather = lambda: (identifier.get().strip(), name.get().strip(), float(credits.get()))
+        def gather():
+            try:
+                value = float(credits.get())
+            except ValueError:
+                raise ValueError("请填写有效的学分。") from None
+            return identifier.get().strip(), name.get().strip(), value
         action_row = 3
     elif key == "classes":
         teacher = choose_field(frame, "班主任", 2, teachers, rows[2])
@@ -129,9 +155,10 @@ def edit_record(app, key, record, refresh):
 
 
 def page_accounts(app):
-    body = app.page("账号管理", "从学校档案选择绑定对象，可以一次创建多个账号。")
+    body = app.page("账号管理")
     controls = toolbar(body)
-    grid = Grid(body, ("账号 ID", "用户名", "角色", "启用状态", "密码状态", "绑定档案"), multiple=True)
+    grid = Grid(body, ("账号 ID", "用户名", "角色", "启用状态", "密码状态", "绑定档案"),
+                widths=(95, 145, 80, 112, 112, 115), multiple=True)
     grid.pack(fill="both", expand=True)
 
     def refresh():
@@ -163,11 +190,11 @@ def page_accounts(app):
             refresh()
             app.status(f"已删除 {len(ids)} 个账号")
 
-    button(controls, "新建 / 批量创建", lambda: app.try_run(lambda: edit_accounts(app, refresh)), True).pack(side="left")
+    button(controls, "创建账号", lambda: app.try_run(lambda: edit_accounts(app, refresh)), True).pack(side="left")
     button(controls, "启用", lambda: app.try_run(lambda: toggle(True))).pack(side="left", padx=(8, 0))
     button(controls, "禁用", lambda: app.try_run(lambda: toggle(False))).pack(side="left", padx=(8, 0))
     button(controls, "重置密码", lambda: app.try_run(lambda: reset_accounts(app, selected_ids(), refresh))).pack(side="left", padx=(8, 0))
-    button(controls, "删除选中", lambda: app.try_run(remove)).pack(side="right")
+    button(controls, "删除", lambda: app.try_run(remove)).pack(side="right")
     refresh()
 
 
@@ -180,13 +207,14 @@ def edit_accounts(app, refresh):
 
     dialog = Dialog(app.root, "创建账号", width=620)
     frame = dialog.body
-    role = choose_field(frame, "角色", 0, [("teacher", "教师"), ("student", "学生"), ("admin", "管理员")])
+    default_role = "teacher" if teachers else ("student" if students else "admin")
+    role = choose_field(frame, "角色", 0, [("teacher", "教师"), ("student", "学生"), ("admin", "管理员")], default_role)
     binding = choose_field(frame, "绑定档案", 1, teachers)
     id_var = field(frame, "账号 ID", 2)
     username = field(frame, "登录用户名", 3)
     password = field(frame, "初始密码（8–64 字节）", 4, secret=True)
     queued = []
-    table = Grid(frame, ("账号 ID", "登录用户名", "角色", "绑定档案"), height=4)
+    table = Grid(frame, ("账号 ID", "登录用户名", "角色", "绑定档案"), height=2)
     table.grid(row=7, column=0, columnspan=2, sticky="nsew", pady=8)
     frame.rowconfigure(7, weight=1)
     hint = tk.StringVar(frame)
@@ -253,8 +281,8 @@ def edit_accounts(app, refresh):
 
     actions = ttk.Frame(frame)
     actions.grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 0))
-    button(actions, "加入待创建列表", lambda: app.try_run(enqueue, dialog)).pack(side="left")
-    button(actions, "移除选中", dequeue).pack(side="left", padx=8)
+    button(actions, "加入列表", lambda: app.try_run(enqueue, dialog)).pack(side="left")
+    button(actions, "移除", dequeue).pack(side="left", padx=8)
     role.bind("<<ComboboxSelected>>", refresh_bindings)
     binding.bind("<<ComboboxSelected>>", fill_from_binding)
     refresh_bindings()
