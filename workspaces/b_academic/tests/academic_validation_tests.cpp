@@ -60,7 +60,7 @@ DatabaseState makeValidState() {
 
 int main() {
 
-    // 一、ID 格式测试
+    // 分别检查合法编号、长度边界和不允许出现的字符。
     check("Normal ID", validateId("S001", "studentId").ok());
     check("Leading zeros", validateId("00123", "studentId").ok());
     check("Underscore", validateId("S_001", "studentId").ok());
@@ -101,7 +101,7 @@ int main() {
               std::vector<Id>{"00123", "00123"},
               "studentId").ok());
 
-    // 三、数据库关联测试
+    // 从一份有效数据出发，逐项破坏档案关联，检查能否拒绝无效数据。
     check("Valid database state",
           validateDatabaseState(makeValidState()).ok());
 

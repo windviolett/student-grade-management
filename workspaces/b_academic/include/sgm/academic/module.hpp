@@ -7,14 +7,14 @@
 namespace sgm {
 namespace academic {
 
-// Declarations only. Injected dependencies must outlive the returned service.
+// 服务只借用存储、权限和日志接口，调用方应保证它们在服务销毁前始终有效。
 std::unique_ptr<IAcademicService> createAcademicService(
     IDataStore& store, IAccessControl& access, IAuditSink& audit);
 
-// Principal controls presentation only; every service call rechecks permissions.
+// 菜单根据当前身份选择展示项，每次业务调用仍会重新检查权限。
 Status runAcademicMenu(IAcademicService& service, const SessionToken& token,
                        const Principal& displayIdentity);
 
-} // namespace academic
-} // namespace sgm
+}
+}
 #endif

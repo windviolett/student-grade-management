@@ -6,7 +6,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/SGMWorkspace.cmake")
 
-# B adds only production src/*.cpp here, without dependencies on A/C libraries.
+# 教务库只依赖公共接口，运行时由程序入口传入存储、权限与日志服务。
 set(SGM_B_SOURCES
     src/academic_service.cpp
     src/academic_validation.cpp

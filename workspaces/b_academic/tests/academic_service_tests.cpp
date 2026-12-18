@@ -553,9 +553,9 @@ void testTeacherUpdateContact() {
           f.store.commitCount == 1);
 }
 
-// 8. 教师不能擅自转移学生班级
+// 8. 教师可以维护联系方式，但无权通过修改档案把学生转到其他班级。
 void testTeacherTransferStudent() {
-    // 教师不能转移学生
+
     {
         Fixture f;
 
@@ -1535,7 +1535,7 @@ void testGradeValidation() {
           f.store.commitCount == 0);
 }
 
-// 测试成绩批量录入的原子性
+// 同批混入无权修改的学生时，前面合法的成绩也必须保持原值。
 void testGradeBatchAtomic() {
     Fixture f;
 
@@ -1567,7 +1567,7 @@ void testGradeBatchAtomic() {
     Status duplicate = f.service->upsertGrades("teacher1", {batch[0], batch[0]});
     check("Repeated grade key in upsert batch returns InvalidArgument",
           duplicate.code == ErrorCode::InvalidArgument);
-
+    // 唯一一次提交来自准备数据时写入的 75 分，两次失败操作都不能增加提交次数。
     check("Failed grade batch changes no data",
           f.store.data.grades.size() == 1 &&
           f.store.data.grades[0].scoreHundredths == 7500 &&
@@ -2193,11 +2193,11 @@ void testStudentMenuReadsGrade() {
           result.ok() &&
           output.str().find("85.50") != std::string::npos);
 }
-// ==================== 菜单实际操作测试 ====================
-
-// 管理员通过菜单新增学生
 
 
+
+
+// 依次运行档案、成绩、导入和菜单测试，每个用例单独构造测试环境。
 int main() {
 
     testAdminCreate();

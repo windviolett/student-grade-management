@@ -19,11 +19,11 @@ Status validateUniqueIds(
     ErrorCode duplicateCode = ErrorCode::InvalidArgument
 );
 
-// 检查整个数据库中的 ID、唯一性和数据关联
+// 检查教务数据的编号、唯一性及档案关联，账号和密码由基础模块校验。
 Status validateDatabaseState(const DatabaseState& state);
 
-} // namespace detail
-} // namespace academic
-} // namespace sgm
+}
+}
+}
 
 #endif

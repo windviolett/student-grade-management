@@ -9,7 +9,7 @@ namespace sgm {
 namespace academic {
 namespace detail {
 
-// 检查单个 ID 格式
+// 编号只允许 1 到 32 个英文字母、数字、下划线或连字符。
 Status validateId(const Id& id, const std::string& fieldName) {
 
     if (id.empty() || id.size() > 32) {
@@ -42,7 +42,7 @@ Status validateId(const Id& id, const std::string& fieldName) {
     return Status::success();
 }
 
-// 检查 ID 格式和唯一性
+// 先检查每个编号的格式，再用集合判重。重复时按调用场景返回错误码。
 Status validateUniqueIds(
     const std::vector<Id>& ids,
     const std::string& fieldName,
@@ -101,7 +101,7 @@ Status validateDatabaseState(const DatabaseState& state) {
     status = validateUniqueIds(courseIds, "courseId", ErrorCode::AlreadyExists);
     if (!status.ok()) return status;
 
-    // 建立 ID 集合，方便检查关联关系
+    // 预先建立各类编号集合，后续逐条核对学生、班级和课程之间的引用。
     std::set<Id> studentSet(studentIds.begin(), studentIds.end());
     std::set<Id> teacherSet(teacherIds.begin(), teacherIds.end());
     std::set<Id> classSet(classIds.begin(), classIds.end());
@@ -157,7 +157,7 @@ Status validateDatabaseState(const DatabaseState& state) {
         }
     }
 
-    // 检查成绩记录
+    // 以学号和课程编号为组合键判重，并确认课程属于该学生所在班级。
     std::set<std::pair<Id, Id> > gradeKeys;
 
     for (const GradeRecord& grade : state.grades) {
@@ -213,6 +213,6 @@ Status validateDatabaseState(const DatabaseState& state) {
     return Status::success();
 }
 
-} // namespace detail
-} // namespace academic
-} // namespace sgm
+}
+}
+}

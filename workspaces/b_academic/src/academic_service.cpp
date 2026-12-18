@@ -28,7 +28,7 @@ Result<T> notImplementedResult(const char* method) {
     );
 }
 
-// 根据学生所在班级判断教师是否有权访问
+// 以班级档案中的教师编号判断带班关系，班级调整后权限随之更新。
 bool teacherOwnsClass(
     const Principal& principal,
     const Id& classId,
@@ -112,7 +112,7 @@ AuditEvent makeAuditEvent(
     return event;
 }
 
-// 记录失败操作
+// 写入失败事件后返回业务错误，便于区分业务拒绝与日志故障。
 Status failureWithAudit(
     IAuditSink& audit,
     const Principal* principal,
@@ -179,7 +179,7 @@ Status recordReadSuccess(
 
     return Status::success();
 }
-// 把成绩转换成百分之一分的整数
+// 最小存储单位是百分之一分。例如 85.50 分保存为整数 8550。
 bool convertScore(double score, int& hundredths) {
 
     // 检查是否为有限数，并且在 0~100 之间
@@ -190,7 +190,7 @@ bool convertScore(double score, int& hundredths) {
     double scaled = score * 100.0;
     double rounded = std::round(scaled);
 
-    // 最多允许两位小数
+    // 放大后应接近整数。允许浮点舍入误差，拒绝超出两位小数的有效数字。
     if (std::fabs(scaled - rounded) > 1e-8) {
         return false;
     }
@@ -200,8 +200,8 @@ bool convertScore(double score, int& hundredths) {
 }
 
 
-// 获取当前 UTC 时间
-// 获取 UTC+8 时间，统一使用项目规定的时间格式
+
+// 成绩更新时间统一写为东八区时间，与基础模块保存的日志格式一致。
 std::string currentTimestampPlus0800() {
 
     std::time_t now = std::time(NULL);
@@ -228,7 +228,7 @@ std::string currentTimestampPlus0800() {
 
     return std::string(buffer);
 }
-} // anonymous namespace
+}
 
 
 class AcademicService : public IAcademicService {
@@ -719,7 +719,7 @@ public:
             );
         }
 
-        // 教师仅允许修改姓名、性别和联系方式
+        // 教师可以改姓名、性别和联系方式。转班、调整年级由管理员处理。
         if (principal.role == Role::Teacher) {
 
             if (student.classId != oldStudent.classId ||
@@ -809,7 +809,7 @@ public:
     }
 
 
-    // ==================== 暂未实现的业务 ====================
+    // 批量删除学生前先查账号绑定，删除时同步移除对应成绩。
 
 
 Status deleteStudents(
@@ -901,7 +901,7 @@ Status deleteStudents(
             );
         }
 
-        // 必须先由 A 删除关联的学生账号
+        // 学生仍有登录账号时，须先通过账号服务解除绑定。
         for (const AccountRecord& account : nextState.accounts) {
 
             if (account.info.role == Role::Student &&
@@ -1407,10 +1407,10 @@ Status deleteStudents(
     }
 
 
-    // ==================== 课程管理（待实现） ====================
-
-
     // ==================== 课程管理 ====================
+
+
+    // 管理员可查全部课程，其他角色的课程列表受班级范围限制。
 
     // 查询指定班级的应修课程，保持班级中原有的课程顺序
     Result<std::vector<Course> > listCourses(
@@ -2281,10 +2281,10 @@ Status deleteStudents(
         return Status::success();
     }
 
-    // ==================== 成绩管理（待实现） ====================
-
-
     // ==================== 成绩管理 ====================
+
+
+    // 学号和课程编号共同标识一条成绩，查询、更新和删除都沿用这组标识。
 
     // 查询指定学生的成绩
     Result<std::vector<GradeRecord> > listGrades(
@@ -2381,7 +2381,7 @@ Status deleteStudents(
     }
 
 
-    // 批量录入或修改成绩
+    // 批量录入和改分共用此入口。输入以分为单位，写入前统一转换成整数。
     Status upsertGrades(
         const SessionToken& token,
         const std::vector<GradeInput>& grades
@@ -2461,7 +2461,7 @@ Status deleteStudents(
                 );
             }
 
-            // 同一个批次不允许出现重复的学生-课程组合
+            // 同批次的学生与课程组合必须唯一，避免前一项被后一项悄悄覆盖。
             std::pair<Id, Id> key(
                 input.studentId, input.courseId
             );
@@ -2532,7 +2532,7 @@ Status deleteStudents(
                 );
             }
 
-            // 教师只能修改自己负责班级的学生成绩
+            // 以档案中的班级核对教师权限，不能仅凭请求中的学号决定是否允许改分。
             if (!canAccessStudent(principal, *studentIt, nextState)) {
                 return failureWithAudit(
                     audit_, &principal, &snapshot.value,
@@ -2541,7 +2541,7 @@ Status deleteStudents(
                     "Cannot modify grades of another class"
                 );
             }
-
+            // 把查到的班级和学号一起交给权限服务，核实本次操作的实际范围。
             ResourceScope scope;
             scope.studentId = input.studentId;
             scope.classId = studentIt->classId;
@@ -2571,7 +2571,7 @@ Status deleteStudents(
                 );
             }
 
-            // 查找已有成绩
+            // 按学号与课程编号同时匹配，查找本次操作要修改的记录。
             std::vector<GradeRecord>::iterator gradeIt =
                 std::find_if(
                     nextState.grades.begin(),
@@ -2597,7 +2597,7 @@ Status deleteStudents(
                     "Cannot generate grade update timestamp"
                 );
             }
-
+            // 未找到时新增，找到时整体替换，更新人和更新时间一起写入。
             if (gradeIt == nextState.grades.end()) {
                 nextState.grades.push_back(record);
             }
@@ -2625,7 +2625,7 @@ Status deleteStudents(
             );
         }
 
-        // 所有成绩一起提交，只提交一次
+        // 所有项目都通过校验后再提交一次，任一项失败均保留原成绩。
         Status committed = store_.commit(
             snapshot.value.revision, nextState, events
         );
@@ -2771,7 +2771,7 @@ Status deleteStudents(
                                grade.courseId == key.courseId;
                     }
                 );
-
+            // 批量删除时，若某条记录不存在，之前对副本的修改也一并放弃。
             if (gradeIt == nextState.grades.end()) {
                 return failureWithAudit(
                     audit_, &principal, &snapshot.value,
@@ -2872,7 +2872,7 @@ Status deleteStudents(
 
         Principal principal = principalResult.value;
 
-        // 统一处理失败：记录审计，并返回行号和原因
+        // 遇到首个错误即停止导入，记录失败事件并把行号和原因返回给界面。
         auto failImport = [&](
             std::size_t lineNumber,
             ErrorCode code,
@@ -2957,7 +2957,7 @@ Status deleteStudents(
 
         while (std::getline(input, line)) {
 
-            // 兼容 Windows CRLF
+            // 读取换行后去掉行尾残留的回车符，兼容不同系统生成的文本。
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();
             }
@@ -2997,7 +2997,7 @@ Status deleteStudents(
             lines.pop_back();
         }
 
-        // 按制表符解析，并处理规定的反斜线转义
+        // 制表符分隔字段，反斜线引出的转义序列按文件约定还原。
         auto parseTsvLine = [](
             const std::string& text,
             std::vector<std::string>& fields,
@@ -3114,7 +3114,7 @@ Status deleteStudents(
 
         std::set<std::pair<Id, Id> > uniqueKeys;
 
-        // 严格解析普通十进制成绩
+        // 逐位解析十进制成绩，文本精度直接按小数位数判断。
         auto parseScore = [](
             const std::string& text,
             int& scoreHundredths
@@ -3198,7 +3198,7 @@ Status deleteStudents(
             return true;
         };
 
-        // 第一阶段：完整解析文件
+        // 第一步先检查文件头、列名和每行格式，暂不改动成绩。
         for (std::size_t i = 2; i < lines.size(); ++i) {
 
             std::size_t lineNumber = i + 1;
@@ -3294,7 +3294,7 @@ Status deleteStudents(
             parsedGrades.push_back(grade);
         }
 
-        // 第二阶段：检查全部业务引用和权限
+        // 第二步逐行核对学号、班级开课情况和操作人的权限。
         for (const ParsedGrade& grade : parsedGrades) {
 
             std::vector<Student>::const_iterator studentIt =
@@ -3392,7 +3392,7 @@ Status deleteStudents(
                 );
             }
 
-            // InsertOnly 不允许覆盖已有成绩
+            // 仅新增模式遇到已有成绩即拒绝本批，允许更新时才可覆盖。
             std::vector<GradeRecord>::const_iterator existing =
                 std::find_if(
                     snapshot.value.grades.begin(),
@@ -3415,7 +3415,7 @@ Status deleteStudents(
             }
         }
 
-        // 第三阶段：在快照副本中统一修改
+        // 第三步在副本中新增或更新成绩，分别统计两类操作的条数。
         DatabaseState nextState = snapshot.value;
 
         std::vector<AuditEvent> events;
@@ -3482,7 +3482,7 @@ Status deleteStudents(
             );
         }
 
-        // 全部成功后只提交一次
+        // 整批成绩和对应的日志一起提交，成功后才返回实际写入的条数。
         Status committed = store_.commit(
             snapshot.value.revision,
             nextState,
@@ -3512,7 +3512,7 @@ private:
 };
 
 
-// 创建学业管理服务
+// 用工厂隐藏实现类，菜单和测试都通过教务接口调用业务方法。
 std::unique_ptr<IAcademicService> createAcademicService(
     IDataStore& store,
     IAccessControl& access,
@@ -4259,5 +4259,5 @@ Status runAcademicMenu(
         }
     }
 }
-} // namespace academic
-} // namespace sgm
+}
+}
