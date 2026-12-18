@@ -82,8 +82,8 @@ std::string creditsText(const DatabaseState& state, const Id& courseId) {
     return formatFixed(course->credits, 2);
 }
 
-}  // namespace
-
+}
+// 个人成绩单同时列出课程明细和全科汇总，表头注明两者的范围。
 ReportText buildStudentGradesReport(const DatabaseState& state, const Student& student,
                                     const ClassInfo& classInfo, const Id& courseFilter,
                                     const std::string& generatedAt) {
@@ -102,7 +102,7 @@ ReportText buildStudentGradesReport(const DatabaseState& state, const Student& s
                                                                  : "course:" + courseFilter));
     lines.push_back(metaLine("summary_scope", "all_required_courses"));
     lines.push_back(columnsLine({"course_id", "course_name", "credits", "recorded", "score"}));
-
+    // 筛选课程只影响明细行，汇总仍使用该生的全部应修课程。
     for (std::size_t index = 0; index < summary.scores.size(); ++index) {
         const CourseScore& score = summary.scores[index];
         if (!courseFilter.empty() && score.courseId != courseFilter) {
@@ -126,7 +126,7 @@ ReportText buildStudentGradesReport(const DatabaseState& state, const Student& s
     report.content = finishDocument(lines);
     return report;
 }
-
+// 班级名单按学号输出，记录条数只统计学生行。
 ReportText buildClassStudentsReport(const DatabaseState& state, const ClassInfo& classInfo,
                                     const std::string& generatedAt) {
     ReportText report;
@@ -157,7 +157,7 @@ ReportText buildClassStudentsReport(const DatabaseState& state, const ClassInfo&
     report.content = finishDocument(lines);
     return report;
 }
-
+// 开课顺序决定各列位置。未录入记为 NA，已有的零分显示为 0.00。
 ReportText buildClassGradesReport(const DatabaseState& state, const ClassInfo& classInfo,
                                   const std::string& generatedAt) {
     ReportText report;
@@ -211,7 +211,7 @@ ReportText buildClassGradesReport(const DatabaseState& state, const ClassInfo& c
     report.content = finishDocument(lines);
     return report;
 }
-
+// 直接使用排名函数给出的名次，升序展示时也不按行号重新编号。
 ReportText buildRankingReport(const DatabaseState& state, const ClassInfo& classInfo,
                               RankMetric metric, const Id& courseId, SortOrder order,
                               const std::string& generatedAt) {
@@ -258,7 +258,7 @@ ReportText buildRankingReport(const DatabaseState& state, const ClassInfo& class
     report.content = finishDocument(lines);
     return report;
 }
-
+// 有课程筛选时只输出该科，否则按班级开课顺序逐科统计。
 ReportText buildStatisticsReport(const DatabaseState& state, const ClassInfo& classInfo,
                                  const Id& courseFilter, const std::string& generatedAt) {
     ReportText report;
@@ -314,7 +314,7 @@ ReportText buildStatisticsReport(const DatabaseState& state, const ClassInfo& cl
     report.content = finishDocument(lines);
     return report;
 }
-
+// 将筛选条件与已获准查看的日志写入同一份报表，便于复核查询范围。
 ReportText buildAuditReport(const std::vector<AuditRecord>& records, const AuditQuery& query,
                             std::uint64_t sourceRevision, const std::string& generatedAt) {
     ReportText report;
@@ -361,7 +361,7 @@ ReportText buildAuditReport(const std::vector<AuditRecord>& records, const Audit
     report.content = finishDocument(lines);
     return report;
 }
-
+// 同名时尝试下一个序号，其他写入错误立即返回，避免掩盖真实原因。
 SavedFile saveReportFile(const std::string& directory, const std::string& typeName,
                          const std::string& scopeId, const std::string& extension,
                          const std::string& content, const std::string& stamp) {
@@ -392,6 +392,6 @@ SavedFile saveReportFile(const std::string& directory, const std::string& typeNa
     return saved;
 }
 
-}  // namespace detail
-}  // namespace analysis
-}  // namespace sgm
+}
+}
+}

@@ -69,8 +69,8 @@ std::string footer(const SubjectStatistics& statistics, const std::string& gener
     return svg.str();
 }
 
-}  // namespace
-
+}
+// 只用已录成绩计算扇区占比。没有成绩时显示提示，避免除以零。
 std::string buildPieChartSvg(const SubjectStatistics& statistics, const std::string& className,
                              const std::string& courseName, const std::string& generatedAt) {
     std::ostringstream svg;
@@ -92,7 +92,7 @@ std::string buildPieChartSvg(const SubjectStatistics& statistics, const std::str
                 continue;
             }
             ++drawn;
-            if (drawn == 1 && count == statistics.recordedCount) {
+            if (drawn == 1 && count == statistics.recordedCount) {  // 全部集中在同一段时直接画整圆。
                 svg << "<circle cx=\"" << kCenterX << "\" cy=\"" << kCenterY << "\" r=\"" << kRadius
                     << "\" fill=\"" << bandColor(index) << "\"/>\n";
                 break;
@@ -134,7 +134,7 @@ std::string buildPieChartSvg(const SubjectStatistics& statistics, const std::str
     svg << "</svg>\n";
     return svg.str();
 }
-
+// 各柱使用同一基线和比例尺，柱顶给出实际人数。
 std::string buildBarChartSvg(const SubjectStatistics& statistics, const std::string& className,
                              const std::string& courseName, const std::string& generatedAt) {
     std::ostringstream svg;
@@ -147,7 +147,7 @@ std::string buildBarChartSvg(const SubjectStatistics& statistics, const std::str
     const int barWidth = 70;
     const int gap = 30;
     const int left = 110;
-
+    // 以人数最多的分段作为满高，其他柱按比例缩放。
     std::size_t peak = 0;
     for (std::size_t index = 0; index < statistics.bands.size(); ++index) {
         peak = peak > statistics.bands[index].count ? peak : statistics.bands[index].count;
@@ -187,7 +187,7 @@ std::string buildBarChartSvg(const SubjectStatistics& statistics, const std::str
     return svg.str();
 }
 
-}  // namespace detail
-}  // namespace analysis
-}  // namespace sgm
+}
+}
+}
 

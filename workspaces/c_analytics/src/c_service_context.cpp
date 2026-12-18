@@ -14,7 +14,7 @@ std::string usernameOfAccount(const DatabaseState& state, const Id& accountId) {
     return std::string();
 }
 
-}  // namespace
+}
 
 ServiceContext::ServiceContext(const IDataStore& store, const IAccessControl& access, IAuditSink& audit)
     : store_(store), access_(access), audit_(audit), authenticated_(false) {}
@@ -23,7 +23,7 @@ void ServiceContext::setAction(const std::string& action, const std::string& tar
     action_ = action;
     target_ = target;
 }
-
+// 先确认会话有效且已完成首次改密，再取得本次计算共用的快照。
 Status ServiceContext::begin(const SessionToken& token) {
     const Result<Principal> principal = access_.principal(token);
     if (!principal.ok()) {
@@ -43,7 +43,7 @@ Status ServiceContext::begin(const SessionToken& token) {
     username_ = usernameOfAccount(state_, principal_.accountId);
     return Status::success();
 }
-
+// 交给基础模块核对这次动作和目标范围，避免各报表重复维护权限规则。
 Status ServiceContext::check(const SessionToken& token, Operation operation, const ResourceScope& scope) {
     const Status status = access_.check(token, operation, scope);
     if (!status.ok()) {
@@ -51,12 +51,12 @@ Status ServiceContext::check(const SessionToken& token, Operation operation, con
     }
     return status;
 }
-
+// 业务已失败时保留最初的错误，便于定位失败原因。
 Status ServiceContext::fail(ErrorCode code, const std::string& message) {
     audit_.record(makeEvent(code, message));
     return Status::failure(code, message);
 }
-
+// 业务完成后再检查日志是否保存成功，失败时将日志错误告知调用方。
 Status ServiceContext::succeed(const std::string& detail) {
     const Status status = audit_.record(makeEvent(ErrorCode::Ok, detail));
     if (!status.ok()) {
@@ -80,6 +80,6 @@ AuditEvent ServiceContext::makeEvent(ErrorCode outcome, const std::string& detai
     return event;
 }
 
-}  // namespace detail
-}  // namespace analysis
-}  // namespace sgm
+}
+}
+}

@@ -71,7 +71,7 @@ bool makeDirectories(const std::string& path) {
            makeOneDirectory(path);
 }
 
-}  // namespace
+}
 
 std::string formatFixed(double value, int precision) {
     std::ostringstream stream;
@@ -79,7 +79,7 @@ std::string formatFixed(double value, int precision) {
     stream << std::fixed << std::setprecision(precision) << value;
     return stream.str();
 }
-
+// 用整数拆出整分和小数部分，保证百分之一分能准确还原成两位小数。
 std::string formatHundredths(int hundredths) {
     const bool negative = hundredths < 0;
     const int absolute = negative ? -hundredths : hundredths;
@@ -95,7 +95,7 @@ std::string bandLabel(const ScoreBand& band) {
     return "[" + std::to_string(band.lowerHundredths / 100) + "," +
            std::to_string(band.upperHundredths / 100) + (band.includeUpper ? "]" : ")");
 }
-
+// 转义文本中的分隔符，让姓名或备注中的特殊字符不会改变表格布局。
 std::string escapeField(const std::string& field) {
     std::string result;
     result.reserve(field.size() + 8);
@@ -111,7 +111,7 @@ std::string escapeField(const std::string& field) {
     }
     return result;
 }
-
+// 图表标签按 XML 规则转义，课程名里的尖括号等字符仍作为文字显示。
 std::string escapeXml(const std::string& text) {
     std::string result;
     result.reserve(text.size() + 8);
@@ -226,7 +226,7 @@ bool removeOutputFile(const std::string& path) {
     return unlink(path.c_str()) == 0;
 #endif
 }
-
+// 创建新文件时独占目标名称，已有文件留给上层更换序号后重试。
 FileWriteResult writeNewTextFile(const std::string& path, const std::string& content, std::string& error) {
     error.clear();
     const std::string temporary = path + ".tmp";
@@ -299,7 +299,7 @@ FileWriteResult writeNewTextFile(const std::string& path, const std::string& con
     error = "无法保存报表 " + path;
     return FileWriteResult::Failed;
 }
-
+// 这里只处理文件名中的范围标识，报表正文仍显示原始编号。
 std::string sanitizeFileToken(const std::string& token) {
     std::string result;
     result.reserve(token.size());
@@ -315,6 +315,6 @@ std::string sanitizeFileToken(const std::string& token) {
     return result;
 }
 
-}  // namespace detail
-}  // namespace analysis
-}  // namespace sgm
+}
+}
+}

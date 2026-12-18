@@ -8,7 +8,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/SGMWorkspace.cmake")
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-
+# 页面查询和文件导出共用计算函数，确保同一份成绩使用相同的统计规则。
 set(SGM_C_SOURCES
     src/c_analytics_service.cpp
     src/c_compute.cpp

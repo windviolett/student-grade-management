@@ -1,8 +1,8 @@
 #ifndef SGM_ANALYSIS_DETAIL_COMPUTE_HPP
 #define SGM_ANALYSIS_DETAIL_COMPUTE_HPP
 
-// 纯计算内核：输入 DatabaseState，不鉴权、不做文件 I/O、不写日志。
-// 分析服务与报表服务共用这里的函数，保证同一份数据只有一套口径。
+// 计算函数只读传入的业务快照。权限检查、文件写入和操作日志由服务层处理。
+// 分析和报表共用这些函数，确保屏幕与导出文件采用同一套计算规则。
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -12,7 +12,7 @@
 namespace sgm {
 namespace analysis {
 namespace detail {
-
+// 这里的指针借用快照中的对象，只能在对应快照及班级资料仍有效时使用。
 struct ClassContext {
     const ClassInfo* info;
     std::vector<const Student*> students;  // 按学号升序
@@ -27,7 +27,7 @@ bool classHasCourse(const ClassInfo& classInfo, const Id& courseId);
 
 ClassContext buildClassContext(const DatabaseState& state, const ClassInfo& classInfo);
 
-// 项目约定公式：60 以下 0；60-90 为 (分数-50)/10；90 及以上 4.0。
+// 低于 60 分记 0，满 60 分且低于 90 分按（分数 − 50）÷ 10 计算，90 分起记 4。
 double gpaPointForHundredths(int scoreHundredths);
 
 StudentSummary summarizeStudent(const DatabaseState& state, const Student& student);
@@ -40,7 +40,7 @@ struct RankOutcome {
 
 RankOutcome rankStudents(const DatabaseState& state, const ClassInfo& classInfo, RankMetric metric,
                          const Id& courseId, SortOrder order);
-
+// 只返回指定学生各项名次和参评人数，不带出同班同学的明细。
 std::vector<OwnRank> ownRanks(const DatabaseState& state, const Student& student);
 
 SubjectStatistics summarizeSubject(const DatabaseState& state, const ClassInfo& classInfo,
@@ -50,8 +50,8 @@ std::vector<ScoreBand> scoreBands();
 
 double scoreOf(const GradeRecord& grade);
 
-}  // namespace detail
-}  // namespace analysis
-}  // namespace sgm
+}
+}
+}
 
 #endif

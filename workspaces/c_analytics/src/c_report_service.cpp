@@ -27,7 +27,7 @@ std::string requestScope(const ExportRequest& request) {
     }
     return std::string("audit");
 }
-
+// 按报表种类验证参数组合，防止把个人、班级或日志的筛选条件混用。
 Status validateRequest(const ExportRequest& request) {
     if (request.outputDirectory.empty()) {
         return Status::failure(ErrorCode::InvalidArgument, "输出目录不能为空");
@@ -111,7 +111,7 @@ public:
         if (!valid.ok()) {
             return receiptFailure(context.fail(valid.code, valid.message));
         }
-
+        // 将导出类型映射为权限动作，再根据目标填写学号、班级或账号范围。
         Operation operation = Operation::ExportClassData;
         if (request.kind == ReportKind::StudentGrades) {
             operation = context.principal().role == Role::Student ? Operation::ExportOwnGrades
@@ -142,7 +142,7 @@ public:
         std::string category;
         std::string typeName;
         std::string fileScope;
-
+        // 先确认个人档案和选课范围，再生成指定学生的成绩单。
         if (request.kind == ReportKind::StudentGrades) {
             const Student* student = detail::findStudent(state, request.studentId);
             if (student == 0) {
@@ -165,7 +165,7 @@ public:
             category = "student";
             typeName = "student_grades";
             fileScope = request.studentId;
-        } else if (request.kind == ReportKind::Audit) {
+        } else if (request.kind == ReportKind::Audit) {  // 日志导出沿用查询服务的可见范围。
             Result<std::vector<AuditRecord> > records =
                 auditQuery_.query(token, request.auditQuery);
             if (!records.ok()) {
@@ -191,7 +191,7 @@ public:
                                                        "科目不属于该班级：" + request.courseId));
                 }
             }
-
+            // 同一班级可生成名单、全科成绩、排名和统计四种文本。
             if (request.kind == ReportKind::ClassStudents) {
                 text = detail::buildClassStudentsReport(state, *classInfo, generatedAt);
                 category = "class";
@@ -219,7 +219,7 @@ public:
         if (!saved.ok) {
             return receiptFailure(context.fail(ErrorCode::IoError, saved.error));
         }
-
+        // 文件已写入。若记录日志失败，保留文件并在错误信息中附上路径。
         const Status audited = context.succeed("report.export " + saved.path);
         if (!audited.ok()) {
             return Result<ExportReceipt>::failure(
@@ -271,7 +271,7 @@ public:
             return receiptFailure(
                 context.fail(ErrorCode::InvalidArgument, "科目不属于该班级：" + request.courseId));
         }
-
+        // 图表与配套统计文本使用同一份数据快照和生成时间。
         const SubjectStatistics statistics = detail::summarizeSubject(state, *classInfo, *course);
         const std::string generatedAt = detail::nowTimestamp();
         const std::string stamp = detail::fileStamp(generatedAt);
@@ -291,7 +291,7 @@ public:
         if (!svgFile.ok) {
             return receiptFailure(context.fail(ErrorCode::IoError, svgFile.error));
         }
-
+        // 第二个文件保存失败时尝试移除刚写入的图表，避免留下不完整的导出结果。
         const detail::SavedFile txtFile = detail::saveReportFile(
             detail::joinPath(request.outputDirectory, "statistics"), "statistics", scopeToken, "txt",
             text.content, stamp);
@@ -300,7 +300,7 @@ public:
             if (!detail::removeOutputFile(svgFile.path)) message += "，图表文件仍在 " + svgFile.path;
             return receiptFailure(context.fail(ErrorCode::IoError, message));
         }
-
+        // 两份文件都保存后再记录导出动作，回执附带数据版本和文件路径。
         const Status audited = context.succeed("chart.export " + svgFile.path + " " + txtFile.path);
         if (!audited.ok()) {
             return Result<ExportReceipt>::failure(
@@ -322,12 +322,12 @@ private:
     IAuditSink& auditSink_;
 };
 
-}  // namespace
+}
 
 std::unique_ptr<IReportService> createReportService(
     IDataStore& store, IAccessControl& access, IAuditService& auditQuery, IAuditSink& auditSink) {
     return std::unique_ptr<IReportService>(new ReportService(store, access, auditQuery, auditSink));
 }
 
-}  // namespace analysis
-}  // namespace sgm
+}
+}

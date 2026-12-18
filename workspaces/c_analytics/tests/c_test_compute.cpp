@@ -58,8 +58,8 @@ SGM_TEST(gpa_point_boundaries) {
 
 SGM_TEST(gpa_weighted_by_credits) {
     DatabaseState state = fixture::sampleState();
-    state.courses[0].credits = 2.0;  // CPP
-    state.courses[1].credits = 1.0;  // MATH
+    state.courses[0].credits = 2.0;  // 程序设计课的权重为两份。
+    state.courses[1].credits = 1.0;  // 数学课的权重为一份。
 
     const Student* student = findStudent(state, "S001");
     const StudentSummary summary = summarizeStudent(state, *student);
@@ -72,7 +72,7 @@ SGM_TEST(gpa_weighted_by_credits) {
     SGM_CHECK(largeWeights.gpaAvailable);
     SGM_CHECK_NEAR(largeWeights.gpa, 3.5, 1e-9);
 }
-
+// 前两人总分相同时应并列第一，后续名次按实际位置计算。
 SGM_TEST(ranking_total_ties) {
     const DatabaseState state = fixture::sampleState();
     const ClassInfo* classInfo = findClass(state, "C01");
@@ -90,7 +90,7 @@ SGM_TEST(ranking_total_ties) {
     SGM_CHECK_EQ(outcome.rows[2].rank, std::size_t(3));
     SGM_CHECK_NEAR(outcome.rows[2].value, 160.0, 1e-9);
 }
-
+// 升序只调整行的先后，最高分仍是第一名。
 SGM_TEST(ranking_total_ascending_keeps_ranks) {
     const DatabaseState state = fixture::sampleState();
     const ClassInfo* classInfo = findClass(state, "C01");
@@ -180,7 +180,7 @@ SGM_TEST(statistics_cpp_c01) {
     SGM_CHECK_EQ(statistics.bands[3].count, std::size_t(1));
     SGM_CHECK_EQ(statistics.bands[4].count, std::size_t(2));
 }
-
+// 数学缺一人时，平均分和及格率都按实录人数计算。
 SGM_TEST(statistics_math_c01_missing_one) {
     const DatabaseState state = fixture::sampleState();
     const ClassInfo* classInfo = findClass(state, "C01");
@@ -232,7 +232,7 @@ SGM_TEST(statistics_empty_class) {
     SGM_CHECK_NEAR(statistics.average, 0.0, 1e-9);
     SGM_CHECK_EQ(statistics.bands[4].count, std::size_t(0));
 }
-
+// 检查分界点和满分各自只落入一个分段。
 SGM_TEST(statistics_band_boundaries) {
     DatabaseState state;
     ClassInfo classInfo;

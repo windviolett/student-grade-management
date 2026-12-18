@@ -11,7 +11,7 @@ class AnalyticsService : public IAnalyticsService {
 public:
     AnalyticsService(IDataStore& store, IAccessControl& access, IAuditSink& audit)
         : store_(store), access_(access), audit_(audit) {}
-
+    // 先检查对目标学生的成绩读取权限，再从本次快照计算个人汇总。
     Result<StudentSummary> summarizeStudent(const SessionToken& token, const Id& studentId) override {
         detail::ServiceContext context(store_, access_, audit_);
         context.setAction("analytics.summary", studentId);
@@ -49,7 +49,7 @@ public:
         }
         return Result<StudentSummary>::success(summary);
     }
-
+    // 个人名次单独授权，查询者无需取得整班排名表。
     Result<std::vector<OwnRank> > studentRanks(const SessionToken& token, const Id& studentId) override {
         detail::ServiceContext context(store_, access_, audit_);
         context.setAction("analytics.rank", studentId);
@@ -87,7 +87,7 @@ public:
         }
         return Result<std::vector<OwnRank> >::success(ranks);
     }
-
+    // 只有单科排名接收课程编号，且课程必须在目标班级开设。
     Result<std::vector<RankRow> > rankClass(const SessionToken& token, const RankQuery& query) override {
         detail::ServiceContext context(store_, access_, audit_);
         context.setAction("analytics.rank", query.classId);
@@ -142,7 +142,7 @@ public:
         }
         return Result<std::vector<RankRow> >::success(outcome.rows);
     }
-
+    // 依次确认班级权限和开课关系，再计算单科均分、及格率及分段人数。
     Result<SubjectStatistics> summarizeSubject(const SessionToken& token, const Id& classId,
                                                const Id& courseId) override {
         detail::ServiceContext context(store_, access_, audit_);
@@ -193,12 +193,12 @@ private:
     IAuditSink& audit_;
 };
 
-}  // namespace
+}
 
 std::unique_ptr<IAnalyticsService> createAnalyticsService(
     IDataStore& store, IAccessControl& access, IAuditSink& audit) {
     return std::unique_ptr<IAnalyticsService>(new AnalyticsService(store, access, audit));
 }
 
-}  // namespace analysis
-}  // namespace sgm
+}
+}

@@ -29,7 +29,7 @@ bool better(const Entry& left, const Entry& right, RankMetric metric) {
     // 同一班级录齐的学生应修科目数相同，总分与平均分的比较顺序一致。
     return left.total > right.total;
 }
-
+// 两人按当前指标互不领先即为同分，学号只影响显示顺序。
 bool sameValue(const Entry& left, const Entry& right, RankMetric metric) {
     return !better(left, right, metric) && !better(right, left, metric);
 }
@@ -43,7 +43,7 @@ double entryValue(const Entry& entry, RankMetric metric) {
     }
     return static_cast<double>(entry.total) / 100.0;
 }
-
+// 在班级排名中提取指定学生的名次，未参评时保留人数并标为不可用。
 OwnRank makeOwnRank(const RankOutcome& outcome, RankMetric metric, const Id& courseId,
                     const Id& studentId) {
     OwnRank own;
@@ -62,7 +62,7 @@ OwnRank makeOwnRank(const RankOutcome& outcome, RankMetric metric, const Id& cou
     return own;
 }
 
-}  // namespace
+}
 
 double scoreOf(const GradeRecord& grade) {
     return static_cast<double>(grade.scoreHundredths) / 100.0;
@@ -94,7 +94,7 @@ const Course* findCourse(const DatabaseState& state, const Id& courseId) {
     }
     return 0;
 }
-
+// 找不到记录表示尚未录入。已有记录的零分仍须参加统计。
 const GradeRecord* findGrade(const DatabaseState& state, const Id& studentId, const Id& courseId) {
     for (std::size_t index = 0; index < state.grades.size(); ++index) {
         if (state.grades[index].studentId == studentId && state.grades[index].courseId == courseId) {
@@ -112,7 +112,7 @@ bool classHasCourse(const ClassInfo& classInfo, const Id& courseId) {
     }
     return false;
 }
-
+// 学生按学号排序，课程按班级设置的顺序排列，供成绩表和排名共用。
 ClassContext buildClassContext(const DatabaseState& state, const ClassInfo& classInfo) {
     ClassContext context;
     context.info = &classInfo;
@@ -132,7 +132,7 @@ ClassContext buildClassContext(const DatabaseState& state, const ClassInfo& clas
     }
     return context;
 }
-
+// 先用百分之一分的整数判断 60 和 90 两个边界，再计算单科绩点。
 double gpaPointForHundredths(int scoreHundredths) {
     if (scoreHundredths < 6000) {
         return 0.0;
@@ -159,7 +159,7 @@ StudentSummary summarizeStudent(const DatabaseState& state, const Student& stude
     bool creditsUsable = true;
     std::size_t required = 0;
     std::size_t recorded = 0;
-
+    // 按应修课逐门生成明细。即使还没有成绩，也为这门课保留位置。
     for (std::size_t index = 0; index < classInfo->courseIds.size(); ++index) {
         const Course* course = findCourse(state, classInfo->courseIds[index]);
         if (course == 0) {
@@ -178,7 +178,7 @@ StudentSummary summarizeStudent(const DatabaseState& state, const Student& stude
             ++recorded;
             totalHundredths += grade->scoreHundredths;
             if (std::isfinite(course->credits) && course->credits > 0.0) {
-                // 学分按当前最大值归一化，避免有效的大学分造成求和溢出。
+                // 把各门课的学分按相同比例缩放，保持权重比例并避免求和溢出。
                 if (course->credits > creditScale) {
                     const double factor = creditScale / course->credits;
                     weightedPoints *= factor;
@@ -195,7 +195,7 @@ StudentSummary summarizeStudent(const DatabaseState& state, const Student& stude
         summary.scores.push_back(score);
 
     }
-
+    // 平均分只看已录课程。绩点还要求应修课全部录齐，且每门课的学分有效。
     summary.requiredCount = required;
     summary.recordedCount = recorded;
     summary.total = static_cast<double>(totalHundredths) / 100.0;
@@ -222,7 +222,7 @@ RankOutcome rankStudents(const DatabaseState& state, const ClassInfo& classInfo,
         entry.total = 0;
         entry.count = 0;
         entry.score = 0;
-
+        // 单科只需这门课有成绩，总分和平均分排名要求该生所有应修课都有成绩。
         if (metric == RankMetric::Subject) {
             const GradeRecord* grade = findGrade(state, student->studentId, courseId);
             if (grade == 0) {
@@ -249,7 +249,7 @@ RankOutcome rankStudents(const DatabaseState& state, const ClassInfo& classInfo,
         }
         entries.push_back(entry);
     }
-
+    // 按成绩从高到低确定名次，同分时按学号排序，使多次查询顺序一致。
     std::sort(entries.begin(), entries.end(), [metric](const Entry& left, const Entry& right) {
         if (better(left, right, metric)) {
             return true;
@@ -260,7 +260,7 @@ RankOutcome rankStudents(const DatabaseState& state, const ClassInfo& classInfo,
         return left.student->studentId < right.student->studentId;
     });
 
-    // 竞赛排名：同分同名次，下一名次按位置占用（1、2、2、4）。
+    // 并列者共享名次，下一名按实际位置编号。例如两人并列第二，下一人排第四。
     std::vector<std::size_t> ranks(entries.size(), 0);
     for (std::size_t index = 0; index < entries.size(); ++index) {
         if (index > 0 && sameValue(entries[index], entries[index - 1], metric)) {
@@ -272,7 +272,7 @@ RankOutcome rankStudents(const DatabaseState& state, const ClassInfo& classInfo,
 
     if (order == SortOrder::Ascending) {
         // 升序只改展示顺序，名次仍按分数越高越靠前计算。
-        std::vector<std::pair<std::size_t, std::size_t> > ordered;  // (index, rank)
+        std::vector<std::pair<std::size_t, std::size_t> > ordered;  // 每一对保存原下标和对应名次。
         for (std::size_t index = 0; index < entries.size(); ++index) {
             ordered.push_back(std::make_pair(index, ranks[index]));
         }
@@ -312,7 +312,7 @@ RankOutcome rankStudents(const DatabaseState& state, const ClassInfo& classInfo,
     outcome.participantCount = entries.size();
     return outcome;
 }
-
+// 分别计算总分、平均分和各科名次，对外只保留目标学生的结果。
 std::vector<OwnRank> ownRanks(const DatabaseState& state, const Student& student) {
     std::vector<OwnRank> result;
     const ClassInfo* classInfo = findClass(state, student.classId);
@@ -336,7 +336,7 @@ std::vector<OwnRank> ownRanks(const DatabaseState& state, const Student& student
     }
     return result;
 }
-
+// 各分段含下限、不含上限，最后一段额外包含满分 100。
 std::vector<ScoreBand> scoreBands() {
     const int boundaries[] = {0, 6000, 7000, 8000, 9000, 10000};
     std::vector<ScoreBand> bands;
@@ -349,7 +349,7 @@ std::vector<ScoreBand> scoreBands() {
     }
     return bands;
 }
-
+// 未录入的学生单独计数。实际零分计入最低分、不及格人数和第一分段。
 SubjectStatistics summarizeSubject(const DatabaseState& state, const ClassInfo& classInfo,
                                    const Course& course) {
     SubjectStatistics statistics;
@@ -395,7 +395,7 @@ SubjectStatistics summarizeSubject(const DatabaseState& state, const ClassInfo& 
         }
         ++statistics.bands[bandIndex].count;
     }
-
+    // 平均分和及格率的分母均为已录人数。无人录入时用标志区分无数据和数值零。
     statistics.valuesAvailable = statistics.recordedCount > 0;
     if (statistics.valuesAvailable) {
         statistics.average = static_cast<double>(totalHundredths) /
@@ -415,6 +415,6 @@ SubjectStatistics summarizeSubject(const DatabaseState& state, const ClassInfo& 
     return statistics;
 }
 
-}  // namespace detail
-}  // namespace analysis
-}  // namespace sgm
+}
+}
+}

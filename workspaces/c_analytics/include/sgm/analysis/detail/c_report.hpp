@@ -1,7 +1,7 @@
 #ifndef SGM_ANALYSIS_DETAIL_REPORT_HPP
 #define SGM_ANALYSIS_DETAIL_REPORT_HPP
 
-// TXT 报表生成：只拼字符串，不写文件；写出由 saveReportFile 负责。
+// 报表生成函数只组织文本，文件名选择和实际写入由 saveReportFile 负责。
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -47,13 +47,13 @@ struct SavedFile {
     SavedFile() : ok(false) {}
 };
 
-// 目录按 exports/<category>/ 分类；文件名 类型_范围ID_时间戳_序号.扩展名，同秒不覆盖。
+// 同一目录下按报表类型、范围、时间和序号命名。同秒导出时递增序号避免覆盖。
 SavedFile saveReportFile(const std::string& directory, const std::string& typeName,
                          const std::string& scopeId, const std::string& extension,
                          const std::string& content, const std::string& stamp);
 
-}  // namespace detail
-}  // namespace analysis
-}  // namespace sgm
+}
+}
+}
 
 #endif

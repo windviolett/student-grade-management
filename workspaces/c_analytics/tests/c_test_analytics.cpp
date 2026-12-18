@@ -17,7 +17,7 @@ SGM_TEST(service_summary_self_allowed) {
     SGM_CHECK_EQ(summary.value.recordedCount, std::size_t(2));
     SGM_CHECK_NEAR(summary.value.total, 170.0, 1e-9);
 }
-
+// 学生只有本人查询权，替换目标学号也不能读取他人成绩。
 SGM_TEST(service_summary_other_student_denied) {
     Harness harness;
     harness.loginStudent("tok-s1", "S001", "AS001");
@@ -57,7 +57,7 @@ SGM_TEST(service_rank_class_teacher_allowed) {
     SGM_CHECK_EQ(rows.value.size(), std::size_t(3));
     SGM_CHECK_EQ(rows.value[0].rank, std::size_t(1));
 }
-
+// 教师跨班请求排名时应在返回任何学生明细前被拒绝。
 SGM_TEST(service_rank_class_other_class_denied) {
     Harness harness;
     harness.loginTeacher1("tok-t1");
@@ -145,7 +145,7 @@ SGM_TEST(service_rank_subject_ok_values) {
     SGM_CHECK_EQ(rows.value[3].studentId, std::string("S003"));
     SGM_CHECK_EQ(rows.value[3].rank, std::size_t(4));
 }
-
+// 检查成功查询是否写入对应的操作日志。
 SGM_TEST(service_audit_records_success) {
     Harness harness;
     harness.loginStudent("tok-s1", "S001", "AS001");
@@ -174,7 +174,7 @@ SGM_TEST(service_audit_records_denial) {
         SGM_CHECK(event->actorKnown);
     }
 }
-
+// 模拟日志写入失败，服务不能把本次请求报告为成功。
 SGM_TEST(service_audit_unavailable_is_reported) {
     Harness harness;
     harness.loginStudent("tok-s1", "S001", "AS001");

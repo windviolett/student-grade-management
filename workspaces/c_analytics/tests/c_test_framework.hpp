@@ -13,7 +13,7 @@ struct Case {
     const char* name;
     void (*run)();
 };
-
+// 用函数内的静态容器汇集不同源文件中注册的测试用例。
 inline std::vector<Case>& registry() {
     static std::vector<Case> cases;
     return cases;
@@ -40,8 +40,8 @@ std::string toText(const T& value) {
     return stream.str();
 }
 
-}  // namespace testfw
-
+}
+// 宏为每个测试同时声明函数和注册对象，主程序只需遍历注册表。
 #define SGM_TEST(name)                                              \
     static void name();                                             \
     static ::testfw::Registrar sgmRegistrar_##name(#name, name);    \

@@ -1,8 +1,8 @@
 #ifndef SGM_ANALYSIS_DETAIL_SERVICE_CONTEXT_HPP
 #define SGM_ANALYSIS_DETAIL_SERVICE_CONTEXT_HPP
 
-// 公开服务入口的公共流程：取快照、解析身份、鉴权、写审计。
-// 每个业务函数开头只需设置 action/target，再调用 begin()，失败路径统一走 fail()。
+// 每次分析请求独立保存操作人、数据快照和日志所需的上下文。
+// 入口先说明动作和目标，再调用 begin 取得本次身份与快照。
 #include <string>
 
 #include "sgm/contracts.hpp"
@@ -20,13 +20,13 @@ public:
     // 校验会话及改密状态，读取本次使用的快照。
     Status begin(const SessionToken& token);
 
-    // 调用 A 的权限策略；失败时记录审计并返回原错误。
+    // 由基础模块判断权限，拒绝时写日志并返回原错误。
     Status check(const SessionToken& token, Operation operation, const ResourceScope& scope);
 
     // 记录失败并返回同一错误。审计失败不覆盖原始业务错误。
     Status fail(ErrorCode code, const std::string& message);
 
-    // 记录成功；审计写入失败时返回 AuditUnavailable，避免把未记账的操作报告为成功。
+    // 成功结果也需要写日志。写入失败时返回 AuditUnavailable。
     Status succeed(const std::string& detail);
 
     const DatabaseState& state() const { return state_; }
@@ -46,8 +46,8 @@ private:
     bool authenticated_;
 };
 
-}  // namespace detail
-}  // namespace analysis
-}  // namespace sgm
+}
+}
+}
 
 #endif

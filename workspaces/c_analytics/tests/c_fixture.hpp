@@ -1,7 +1,7 @@
 #ifndef SGM_C_TESTS_FIXTURE_HPP
 #define SGM_C_TESTS_FIXTURE_HPP
 
-// 测试替身与虚构样例：对应 data/examples/README.md 中的 T001、T002、C01、C02、S001-S005。
+// 按项目样例建立两名教师、两个班级和五名学生，供分析与导出测试复用。
 // 全部为虚构内容，不含真实账号或密码。
 #include <map>
 #include <string>
@@ -94,7 +94,7 @@ inline DatabaseState sampleState() {
         student.classId = index < 4 ? "C01" : "C02";
         state.students.push_back(student);
     }
-
+    // 前两名学生同分，第三名学生缺少数学成绩，分别覆盖并列与缺分。
     state.grades.push_back(makeGrade("S001", "CPP", 9000));
     state.grades.push_back(makeGrade("S001", "MATH", 8000));
     state.grades.push_back(makeGrade("S002", "CPP", 9000));
@@ -162,7 +162,7 @@ inline Principal studentPrincipal(const Id& studentId, const Id& accountId) {
     principal.studentId = studentId;
     return principal;
 }
-
+// 存储替身提供可替换的内存快照，测试不依赖本地业务文件。
 class FakeStore : public sgm::IDataStore {
 public:
     explicit FakeStore(const DatabaseState& state) : state_(state) {}
@@ -182,7 +182,7 @@ public:
 private:
     DatabaseState state_;
 };
-
+// 通过预置身份和班级关系模拟权限检查，便于独立测试分析模块。
 class FakeAccess : public sgm::IAccessControl {
 public:
     explicit FakeAccess(const FakeStore* store) : store_(store) {}
@@ -301,7 +301,7 @@ private:
     const FakeStore* store_;
     std::map<SessionToken, Principal> sessions_;
 };
-
+// 记录服务发出的日志事件，测试可据此检查成功和拒绝路径。
 class FakeAudit : public sgm::IAuditSink {
 public:
     FakeAudit() : failNext(false) {}
@@ -353,6 +353,6 @@ public:
     bool fail;
 };
 
-}  // namespace fixture
+}
 
 #endif

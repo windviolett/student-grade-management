@@ -12,7 +12,7 @@ int main() {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif
-
+    // 逐个执行已注册用例，即使某项抛出异常也继续检查其余用例。
     int failed = 0;
     for (std::size_t index = 0; index < testfw::registry().size(); ++index) {
         const testfw::Case& item = testfw::registry()[index];
@@ -24,7 +24,7 @@ int main() {
         } catch (...) {
             testfw::reportFailure(item.name, 0, "抛出未知异常");
         }
-
+        // 比较执行前后的失败计数，避免把先前用例的错误算到当前用例。
         const bool passed = testfw::failureCount() == before;
         std::cout << (passed ? "[PASS] " : "[FAIL] ") << item.name << "\n";
         if (!passed) {

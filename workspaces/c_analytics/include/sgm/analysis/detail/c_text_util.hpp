@@ -17,9 +17,9 @@ std::string formatFixed(double value, int precision);
 std::string formatHundredths(int hundredths);
 std::string bandLabel(const ScoreBand& band);
 
-// 共用文本规则：反斜线、制表符、换行、回车转义。写出时必须经过此函数。
+// 文本报表以制表符分列，字段内的反斜线、制表符、换行和回车需要转义。
 std::string escapeField(const std::string& field);
-
+// 写入图表前转义名称中的特殊符号，防止破坏 XML 结构。
 std::string escapeXml(const std::string& text);
 
 std::string joinTabs(const std::vector<std::string>& fields);
@@ -38,19 +38,19 @@ std::string errorCodeName(ErrorCode code);
 
 std::string joinPath(const std::string& directory, const std::string& name);
 
-// 逐级创建目录；失败时写入 error。
+// 逐级创建输出目录，失败时通过 error 传回原因。
 bool ensureDirectory(const std::string& path, std::string& error);
 
 enum class FileWriteResult { Saved, Occupied, Failed };
-
+// 区分文件已存在与写入失败，调用方只在重名时重试。
 FileWriteResult writeNewTextFile(const std::string& path, const std::string& content, std::string& error);
 bool removeOutputFile(const std::string& path);
 
 // 文件名只允许 ID 字符集，防止把非法字符带进路径。
 std::string sanitizeFileToken(const std::string& token);
 
-}  // namespace detail
-}  // namespace analysis
-}  // namespace sgm
+}
+}
+}
 
 #endif

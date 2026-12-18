@@ -18,7 +18,7 @@ std::string firstLine(const std::string& text) {
     return end == std::string::npos ? text : text.substr(0, end);
 }
 
-}  // namespace
+}
 
 SGM_TEST(report_student_grades_layout) {
     const DatabaseState state = fixture::sampleState();
@@ -40,7 +40,7 @@ SGM_TEST(report_student_grades_layout) {
     SGM_CHECK_CONTAINS(report.content, "SUMMARY\taverage\t85.00");
     SGM_CHECK_CONTAINS(report.content, "SUMMARY\tgpa\t3.50");
 }
-
+// 只导出一门课的明细时，成绩单仍须保留全科汇总。
 SGM_TEST(report_student_single_course_keeps_full_summary) {
     const DatabaseState state = fixture::sampleState();
     const Student* student = findStudent(state, "S001");
@@ -55,7 +55,7 @@ SGM_TEST(report_student_single_course_keeps_full_summary) {
     SGM_CHECK(report.content.find("ROW\tMATH") == std::string::npos);
     SGM_CHECK_CONTAINS(report.content, "SUMMARY\ttotal\t170.00");
 }
-
+// 缺分应显示为 NA，不能自动填成零分。
 SGM_TEST(report_class_grades_marks_missing_as_na) {
     const DatabaseState state = fixture::sampleState();
     const ClassInfo* classInfo = findClass(state, "C01");
@@ -123,7 +123,7 @@ SGM_TEST(export_txt_writes_file_and_receipt) {
     SGM_CHECK_CONTAINS(receipt.value.filePaths[0], "/class/class_grades_C01_");
     SGM_CHECK_EQ(harness.audit.countOf("report.export"), std::size_t(1));
 }
-
+// 连续导出两次要得到两个文件，第一份内容应原样保留。
 SGM_TEST(export_txt_second_file_does_not_overwrite) {
     Harness harness;
     harness.loginAdmin("tok-admin");
@@ -190,7 +190,7 @@ SGM_TEST(export_txt_reports_io_error) {
     SGM_CHECK(!receipt.ok());
     SGM_CHECK(receipt.status.code == ErrorCode::IoError);
 }
-
+// 日志导出必须经过日志查询服务，保留角色与筛选范围的约束。
 SGM_TEST(export_audit_uses_audit_service) {
     Harness harness;
     harness.loginAdmin("tok-admin");

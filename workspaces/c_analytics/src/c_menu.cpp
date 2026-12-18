@@ -33,7 +33,7 @@ bool askStudent(const Principal& displayIdentity, Id& studentId) {
     }
     return ask("学生学号 > ", studentId);
 }
-
+// 总分和平均分只需选择排序方式，单科排名还要给出课程编号。
 bool askRankSettings(RankMetric& metric, Id& courseId, SortOrder& order) {
     std::string choice;
     if (!ask("排名指标（1 总分，2 平均分，3 单科） > ", choice)) return false;
@@ -127,7 +127,7 @@ bool askOutputDirectory(std::string& directory) {
     if (directory.empty()) directory = "exports";
     return true;
 }
-
+// 先决定班级报表种类，再收集该报表所需的课程与排名条件。
 bool askClassReport(ExportRequest& request) {
     std::string choice;
     if (!ask("班级报表（1 学生资料，2 全科成绩，3 排名，4 统计） > ", choice)) return false;
@@ -165,7 +165,7 @@ void printReceipt(const Result<ExportReceipt>& result) {
         std::cout << path << '\n';
     }
 }
-
+// 界面只选择图形类型和统计范围，文件由报表服务统一生成。
 void exportChart(IReportService& reports, const SessionToken& token) {
     ChartRequest request;
     std::string choice;
@@ -182,8 +182,8 @@ void exportChart(IReportService& reports, const SessionToken& token) {
     }
 }
 
-}  // namespace
-
+}
+// 学生入口仅提供本人结果，教师和管理员还可进入班级分析。
 Status runAnalysisMenu(IAnalyticsService& analytics, IReportService& reports,
                        const SessionToken& token, const Principal& displayIdentity) {
     const bool staff = displayIdentity.role == Role::Teacher || displayIdentity.role == Role::Admin;
@@ -207,7 +207,7 @@ Status runAnalysisMenu(IAnalyticsService& analytics, IReportService& reports,
             if (ask("班级编号 > ", query.classId) && askRankSettings(query.metric, query.courseId, query.order)) {
                 const auto result = analytics.rankClass(token, query);
                 printClassRanks(result);
-                if (result.ok()) previousRank = query;
+                if (result.ok()) previousRank = query;  // 只记住上次成功的条件，下次查询会重新计算。
             }
         } else if (staff && choice == "9") {
             if (previousRank.classId.empty()) std::cout << "请先查询一次班级排名。\n";
@@ -245,5 +245,5 @@ Status runAnalysisMenu(IAnalyticsService& analytics, IReportService& reports,
     return Status::success();
 }
 
-}  // namespace analysis
-}  // namespace sgm
+}
+}

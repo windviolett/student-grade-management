@@ -8,7 +8,7 @@
 
 #include "c_fixture.hpp"
 #include "sgm/analysis/module.hpp"
-
+// 使用模拟存储和权限对象创建真实分析、报表服务，每个用例独立持有一套数据。
 struct Harness {
     fixture::FakeStore store;
     fixture::FakeAccess access;
@@ -21,7 +21,7 @@ struct Harness {
         : store(fixture::sampleState()), access(&store),
           analytics(sgm::analysis::createAnalyticsService(store, access, audit)),
           reports(sgm::analysis::createReportService(store, access, auditService, audit)) {}
-
+    // 注册测试身份，切换角色时继续使用同一份样例。
     void login(const std::string& token, const sgm::Principal& principal) {
         access.addSession(token, principal);
     }
