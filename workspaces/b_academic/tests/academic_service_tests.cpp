@@ -228,9 +228,10 @@ if (operation == Operation::ReadCourses &&
         if (operation == Operation::ReadStudent &&
             p.role == Role::Student) {
 
-            if (!scope.studentId.empty() &&
-                scope.studentId == p.studentId) {
-                return Status::success();
+            if (!scope.studentId.empty()) {
+                return scope.studentId == p.studentId
+                    ? Status::success()
+                    : Status::failure(ErrorCode::PermissionDenied, "Cannot read another student");
             }
 
             if (!scope.classId.empty()) {
@@ -456,6 +457,37 @@ void testAdminCreate() {
     check("Successful creation commits once", f.store.commitCount == 1);
 }
 
+// 建档必须先通过权限服务，拒绝时只记一次失败事件。
+void testStudentCreationPermission() {
+    Fixture f;
+    Student student = f.store.data.students.front();
+    student.studentId = "S003";
+    const Status teacher = f.service->createStudents("teacher1", {student});
+    check("Teacher cannot create students",
+          teacher.code == ErrorCode::PermissionDenied && f.audit.records.size() == 1 &&
+          f.audit.records.back().actorAccountId == "A002" &&
+          f.audit.records.back().action == "student.create");
+
+    f.access.principals["admin"].mustChangePassword = true;
+    const Status blocked = f.service->createStudents("admin", {student});
+    check("Admin must change password before creating a student",
+          blocked.code == ErrorCode::PasswordChangeRequired && f.audit.records.size() == 2 &&
+          f.audit.records.back().outcome == ErrorCode::PasswordChangeRequired &&
+          f.store.commitCount == 0 && f.store.data.students.size() == 2);
+}
+
+void testSameClassPrivacy() {
+    Fixture f;
+    f.store.data.students[1].classId = "C01";
+    f.access.studentClasses["S002"] = "C01";
+    const auto profile = f.service->getStudent("student1", "S002");
+    const auto grades = f.service->listGrades("student1", "S002");
+    const auto visible = f.service->searchStudents("student1", StudentQuery());
+    check("Same class never grants access to a peer",
+          profile.status.code == ErrorCode::PermissionDenied &&
+          grades.status.code == ErrorCode::PermissionDenied &&
+          visible.ok() && visible.value.size() == 1 && visible.value.front().studentId == "S001");
+}
 // 2. 重复学号必须拒绝
 void testDuplicateStudent() {
     Fixture f;
@@ -2232,6 +2264,8 @@ int main() {
 
     testContextAndCommitFailures();
     testAdminCreate();
+    testStudentCreationPermission();
+    testSameClassPrivacy();
     testDuplicateStudent();
     testStudentOwnAccess();
     testStudentOtherAccess();

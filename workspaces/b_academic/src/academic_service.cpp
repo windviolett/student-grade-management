@@ -346,54 +346,7 @@ public:
                 );
             }
 
-            bool classExists = false;
-
-            for (const ClassInfo& item : state.classes) {
-                if (item.classId == query.classId) {
-                    classExists = true;
-                    break;
-                }
-            }
-
-            if (!classExists) {
-                return resultFailureWithAudit<std::vector<Student> >(
-                    audit_, &principal, &state, "student.search",
-                    query.classId, ErrorCode::NotFound,
-                    "Class does not exist"
-                );
-            }
-
-            // 学生不能通过指定班级查询其他同学
-            if (principal.role == Role::Student) {
-                bool ownClass = false;
-
-                for (const Student& student : state.students) {
-                    if (student.studentId == principal.studentId &&
-                        student.classId == query.classId) {
-                        ownClass = true;
-                        break;
-                    }
-                }
-
-                if (!ownClass) {
-                    return resultFailureWithAudit<std::vector<Student> >(
-                        audit_, &principal, &state, "student.search",
-                        query.classId, ErrorCode::PermissionDenied,
-                        "Student cannot access another class"
-                    );
-                }
-            }
-
-            // 教师只能查询自己负责的班级
-            if (principal.role == Role::Teacher &&
-                !teacherOwnsClass(principal, query.classId, state)) {
-                return resultFailureWithAudit<std::vector<Student> >(
-                    audit_, &principal, &state, "student.search",
-                    query.classId, ErrorCode::PermissionDenied,
-                    "Teacher cannot access another class"
-                );
-            }
-
+            // 指定班级时，权限服务同时核对班级是否存在和当前用户能否查看。
             ResourceScope classScope;
             classScope.classId = query.classId;
 
@@ -434,11 +387,7 @@ public:
                 continue;
             }
 
-            ResourceScope scope;
-            scope.studentId = student.studentId;
-            scope.classId = student.classId;
-
-            Status permission = access_.check(token, Operation::ReadStudent, scope);
+            const Status permission = checkStudentAccess(token, Operation::ReadStudent, student);
 
             if (!permission.ok()) {
                 if (permission.code == ErrorCode::PermissionDenied) {
@@ -495,19 +444,7 @@ public:
             );
         }
 
-        if (!canAccessStudent(principal, *it, state)) {
-            return resultFailureWithAudit<Student>(
-                audit_, &principal, &state, "student.get", studentId,
-                ErrorCode::PermissionDenied,
-                "You cannot access this student"
-            );
-        }
-
-        ResourceScope scope;
-        scope.studentId = it->studentId;
-        scope.classId = it->classId;
-
-        Status permission = access_.check(token, Operation::ReadStudent, scope);
+        const Status permission = checkStudentAccess(token, Operation::ReadStudent, *it);
         if (!permission.ok()) {
             return resultFailureWithAudit<Student>(
                 audit_, &principal, &state, "student.get", studentId,
@@ -545,15 +482,8 @@ public:
 
         Principal principal = principalResult.value;
 
-        if (principal.role != Role::Admin) {
-            return failureWithAudit(
-                audit_, &principal, NULL, "student.create", "",
-                ErrorCode::PermissionDenied,
-                "Only administrators can create students"
-            );
-        }
-
-        Status permission = access_.check(token, Operation::CreateStudent, ResourceScope());
+        // 操作者身份用于审计，创建资格由权限服务统一判断。
+        const Status permission = access_.check(token, Operation::CreateStudent, ResourceScope());
         if (!permission.ok()) {
             return failureWithAudit(
                 audit_, &principal, NULL, "student.create", "",
@@ -627,24 +557,8 @@ public:
 
         Student oldStudent = *it;
 
-        // 学生本人不可修改资料
-        if (principal.role == Role::Student) {
-            return batch.fail(student.studentId, ErrorCode::PermissionDenied,
-                "Students cannot modify student records");
-        }
-
-        // 教师只能修改自己班级的学生
-        if (principal.role == Role::Teacher &&
-            !canAccessStudent(principal, oldStudent, nextState)) {
-            return batch.fail(student.studentId, ErrorCode::PermissionDenied,
-                "Teacher cannot modify another class");
-        }
-
-        ResourceScope scope;
-        scope.studentId = oldStudent.studentId;
-        scope.classId = oldStudent.classId;
-
-        Status permission = access_.check(token, Operation::EditStudent, scope);
+        // 按原档案鉴权。教师能修改哪些字段，还要比较新旧档案。
+        const Status permission = checkStudentAccess(token, Operation::EditStudent, oldStudent);
         if (!permission.ok()) return batch.fail(student.studentId, permission);
 
         // 学号创建后不可修改
@@ -719,11 +633,7 @@ public:
                 return batch.fail(studentId, ErrorCode::NotFound, "Student does not exist");
             }
 
-            ResourceScope scope;
-            scope.studentId = studentId;
-            scope.classId = it->classId;
-
-            Status permission = access_.check(token, Operation::DeleteStudent, scope);
+            const Status permission = checkStudentAccess(token, Operation::DeleteStudent, *it);
 
             if (!permission.ok()) return batch.fail(studentId, permission);
 
@@ -837,9 +747,7 @@ public:
         if (!ready.ok()) return ready;
         AcademicBatch batch(store_, audit_, principal, nextState, "class.save");
 
-        const Status permission = checkAdminOperation(
-            token, principal, Operation::ManageClasses, "Only administrators can manage classes"
-        );
+        const Status permission = access_.check(token, Operation::ManageClasses, ResourceScope());
         if (!permission.ok()) return batch.fail(classInfo.classId, permission);
 
         // 检查班级 ID 格式
@@ -970,10 +878,7 @@ public:
                 );
             }
 
-            ResourceScope scope;
-            scope.classId = "";
-
-            Status permission = access_.check(token, Operation::ReadCourses, scope);
+            const Status permission = access_.check(token, Operation::ReadCourses, ResourceScope());
 
             if (!permission.ok()) {
                 return resultFailureWithAudit<std::vector<Course> >(
@@ -1009,33 +914,6 @@ public:
             return resultFailureWithAudit<std::vector<Course> >(
                 audit_, &principal, &state, "course.list", classId,
                 ErrorCode::NotFound, "Class does not exist"
-            );
-        }
-
-        // 根据真实班级关系检查访问范围
-        bool visible = false;
-
-        if (principal.role == Role::Admin) {
-            visible = true;
-        }
-        else if (principal.role == Role::Teacher) {
-            visible = teacherOwnsClass(principal, classId, state);
-        }
-        else if (principal.role == Role::Student) {
-            for (const Student& student : state.students) {
-                if (student.studentId == principal.studentId &&
-                    student.classId == classId) {
-                    visible = true;
-                    break;
-                }
-            }
-        }
-
-        if (!visible) {
-            return resultFailureWithAudit<std::vector<Course> >(
-                audit_, &principal, &state, "course.list", classId,
-                ErrorCode::PermissionDenied,
-                "Cannot access courses of another class"
             );
         }
 
@@ -1094,9 +972,7 @@ public:
         AcademicBatch batch(store_, audit_, principal, nextState, "course.save");
 
         // 只有管理员可以维护课程资料
-        const Status permission = checkAdminOperation(
-            token, principal, Operation::ManageCourses, "Only administrators can manage courses"
-        );
+        const Status permission = access_.check(token, Operation::ManageCourses, ResourceScope());
         if (!permission.ok()) return batch.fail(course.courseId, permission);
 
         Status validation = detail::validateId(course.courseId, "courseId");
@@ -1144,9 +1020,7 @@ public:
         if (!ready.ok()) return ready;
         AcademicBatch batch(store_, audit_, principal, nextState, "course.delete");
 
-        const Status permission = checkAdminOperation(
-            token, principal, Operation::ManageCourses, "Only administrators can delete courses"
-        );
+        const Status permission = access_.check(token, Operation::ManageCourses, ResourceScope());
         if (!permission.ok()) return batch.fail("", permission);
 
         if (courseIds.empty()) {
@@ -1271,9 +1145,7 @@ public:
         if (!ready.ok()) return ready;
         AcademicBatch batch(store_, audit_, principal, nextState, "teacher.save");
 
-        const Status permission = checkAdminOperation(
-            token, principal, Operation::ManageTeachers, "Only administrators can manage teachers"
-        );
+        const Status permission = access_.check(token, Operation::ManageTeachers, ResourceScope());
         if (!permission.ok()) return batch.fail(teacher.teacherId, permission);
 
         Status validation = detail::validateId(teacher.teacherId, "teacherId");
@@ -1314,9 +1186,7 @@ public:
         if (!ready.ok()) return ready;
         AcademicBatch batch(store_, audit_, principal, nextState, "teacher.delete");
 
-        const Status permission = checkAdminOperation(
-            token, principal, Operation::ManageTeachers, "Only administrators can delete teachers"
-        );
+        const Status permission = access_.check(token, Operation::ManageTeachers, ResourceScope());
         if (!permission.ok()) return batch.fail("", permission);
 
         if (teacherIds.empty()) {
@@ -1393,20 +1263,7 @@ public:
             );
         }
 
-        // 根据真实班级关系检查访问权限
-        if (!canAccessStudent(principal, *studentIt, state)) {
-            return resultFailureWithAudit<std::vector<GradeRecord> >(
-                audit_, &principal, &state, "grade.list", studentId,
-                ErrorCode::PermissionDenied,
-                "Cannot access this student's grades"
-            );
-        }
-
-        ResourceScope scope;
-        scope.studentId = studentId;
-        scope.classId = studentIt->classId;
-
-        Status permission = access_.check(token, Operation::ReadGrades, scope);
+        const Status permission = checkStudentAccess(token, Operation::ReadGrades, *studentIt);
         if (!permission.ok()) {
             return resultFailureWithAudit<std::vector<GradeRecord> >(
                 audit_, &principal, &state, "grade.list", studentId,
@@ -1477,7 +1334,7 @@ public:
 
             Id target;
             const Status permission = checkGradeTarget(
-                token, principal, nextState, input.studentId, input.courseId,
+                token, nextState, input.studentId, input.courseId,
                 Operation::WriteGrades, target
             );
             if (!permission.ok()) return batch.fail(target, permission);
@@ -1553,11 +1410,7 @@ public:
                 return batch.fail(key.studentId, ErrorCode::NotFound, "Student does not exist");
             }
 
-            ResourceScope scope;
-            scope.studentId = key.studentId;
-            scope.classId = studentIt->classId;
-
-            Status permission = access_.check(token, Operation::DeleteGrades, scope);
+            const Status permission = checkStudentAccess(token, Operation::DeleteGrades, *studentIt);
 
             if (!permission.ok()) return batch.fail(key.studentId, permission);
 
@@ -1656,17 +1509,6 @@ public:
         Status permission = access_.check(token, Operation::ImportGrades, ResourceScope());
         if (!permission.ok()) {
             return failImport(0, permission.code, permission.message, inputPath);
-        }
-
-        // 只有管理员和教师可以导入
-        if (principal.role != Role::Admin &&
-            principal.role != Role::Teacher) {
-            return failImport(
-                0,
-                ErrorCode::PermissionDenied,
-                "Only administrators and teachers can import grades",
-                inputPath
-            );
         }
 
         if (inputPath.empty()) {
@@ -2033,7 +1875,7 @@ public:
         for (const ParsedGrade& grade : parsedGrades) {
             Id target;
             const Status permission = checkGradeTarget(
-                token, principal, snapshot.value, grade.studentId, grade.courseId,
+                token, snapshot.value, grade.studentId, grade.courseId,
                 Operation::ImportGrades, target
             );
             if (!permission.ok()) {
@@ -2147,20 +1989,17 @@ private:
         return Status::success();
     }
 
-    // 档案维护先检查管理员身份，再由权限服务核对本次操作。
-    Status checkAdminOperation(
-        const SessionToken& token, const Principal& principal,
-        Operation operation, const std::string& denial
-    ) {
-        if (principal.role != Role::Admin) {
-            return Status::failure(ErrorCode::PermissionDenied, denial);
-        }
-        return access_.check(token, operation, ResourceScope());
+    // 所有针对单个学生的操作都从已查到的档案取学号和班级，交给 A 统一授权。
+    Status checkStudentAccess(const SessionToken& token, Operation operation, const Student& student) {
+        ResourceScope scope;
+        scope.studentId = student.studentId;
+        scope.classId = student.classId;
+        return access_.check(token, operation, scope);
     }
 
-    // 两种录分入口共用学籍和开课规则。失败时保留各入口原有的审计对象和报错信息。
+    // 手工录分与导入共用学籍、开课校验，失败时区分审计对象。
     Status checkGradeTarget(
-        const SessionToken& token, const Principal& principal, const DatabaseState& state,
+        const SessionToken& token, const DatabaseState& state,
         const Id& studentId, const Id& courseId, Operation operation, Id& target
     ) {
         const bool importing = operation == Operation::ImportGrades;
@@ -2187,15 +2026,7 @@ private:
             );
         }
 
-        if (!canAccessStudent(principal, *student, state)) {
-            return Status::failure(ErrorCode::PermissionDenied, importing
-                ? "Teacher cannot import grades for another class"
-                : "Cannot modify grades of another class");
-        }
-        ResourceScope scope;
-        scope.studentId = studentId;
-        scope.classId = student->classId;
-        return access_.check(token, operation, scope);
+        return checkStudentAccess(token, operation, *student);
     }
     IDataStore& store_;
     IAccessControl& access_;
