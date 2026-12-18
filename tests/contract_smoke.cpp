@@ -14,7 +14,7 @@ static_assert(std::is_abstract<sgm::IReportService>::value, "report implementati
 static_assert(std::has_virtual_destructor<sgm::IDataStore>::value, "safe polymorphic destruction");
 
 int main() {
-    // Explicit checks run in Release builds as well; no assert/NDEBUG dependency.
+    // 使用显式判断，发布构建关闭断言后仍能检查接口约定。
     sgm::Result<sgm::Student> untouched;
     if (untouched.ok() || untouched.status.code != sgm::ErrorCode::NotImplemented) return 1;
     const sgm::Result<int> ok = sgm::Result<int>::success(7);

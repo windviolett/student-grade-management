@@ -7,7 +7,7 @@ add_executable(contract_smoke tests/contract_smoke.cpp)
 target_link_libraries(contract_smoke PRIVATE sgm_contracts)
 sgm_set_warnings(contract_smoke)
 add_test(NAME contract_smoke COMMAND contract_smoke)
-
+# 各模块可独立构建。启用 SGM_BUILD_APP 后，将三个库链接为同一个终端程序。
 add_subdirectory(workspaces/a_foundation)
 add_subdirectory(workspaces/b_academic)
 add_subdirectory(workspaces/c_analytics)

@@ -50,7 +50,7 @@ class GitCollectionTests(unittest.TestCase):
         temp_root.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=str(temp_root))
         self.repo = Path(self.temp.name).resolve()
-        self.repo.relative_to(temp_root)  # Verify cleanup stays in the test workspace.
+        self.repo.relative_to(temp_root)  # 清理前确认临时仓库仍在本次测试目录内。
         self.addCleanup(self.temp.cleanup)
         self.git("init", "-q")
         self.write("README.md", "baseline\n")
@@ -81,7 +81,7 @@ class GitCollectionTests(unittest.TestCase):
         self.assertEqual(scope.collect_paths(self.repo), {
             "README.md", "workspaces/a_foundation/src/staged.cpp",
             "workspaces/b_academic/src/with space 中文.cpp"})
-
+    # 跨工作区重命名要同时检查原路径和新路径。
     def test_cross_member_rename_checks_old_and_new_paths(self):
         target = self.repo / "workspaces/c_analytics/src/moved.cpp"
         target.parent.mkdir(parents=True)

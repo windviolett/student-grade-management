@@ -15,8 +15,8 @@ function(sgm_set_warnings target)
     endif()
 endfunction()
 
-# With no implementation sources, expose an honest interface-only target.
-# Each owner supplies an explicit source list in their own CMakeLists.txt.
+# 有实现文件时构建模块库，只有公开头文件时仅传递接口和包含目录。
+# 每个模块在自己的构建脚本里列出源文件，防止把测试代码误链接进正式库。
 function(sgm_add_workspace target public_header)
     if(ARGN)
         add_library(${target} STATIC ${ARGN})

@@ -1,4 +1,4 @@
-"""Read-only Git scope check; Python 3 standard library only."""
+"""只读检查本次改动是否在成员负责的目录内，仅依赖 Python 标准库。"""
 import argparse
 from pathlib import Path, PurePosixPath
 import re
@@ -50,8 +50,8 @@ def path_allowed(member, path):
         return True
     if path.startswith(MEMBER_ROOTS["A"]):
         return True
-    # Integration may coordinate public entry contracts and workspace metadata,
-    # never edit B/C private implementation or behavior tests.
+    # 集成任务可以协调公开入口和工作区配置。
+    # 其他成员的私有实现与行为测试仍由相应工作区维护。
     for role in ("B", "C"):
         prefix = MEMBER_ROOTS[role]
         if path.startswith(prefix):
@@ -81,7 +81,7 @@ def parse_name_status(raw):
         index += count
     return paths
 
-
+# 合并分支差异、暂存改动、未暂存改动和未跟踪文件，避免漏掉本地修改。
 def collect_paths(repo, base=None):
     paths = set()
     if base:
