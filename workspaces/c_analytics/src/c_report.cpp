@@ -15,50 +15,27 @@ namespace analysis {
 namespace detail {
 namespace {
 
-std::string numberText(std::uint64_t value) {
-    std::ostringstream stream;
-    stream << value;
-    return stream.str();
-}
-
-std::string countText(std::size_t value) {
-    std::ostringstream stream;
-    stream << value;
-    return stream.str();
+// 表头、数据行、元信息和汇总字段使用同一种转义规则。
+std::string reportLine(const std::string& kind, const std::vector<std::string>& cells) {
+    std::vector<std::string> fields{kind};
+    fields.reserve(cells.size() + 1);
+    for (const auto& cell : cells) fields.push_back(escapeField(cell));
+    return joinTabs(fields);
 }
 
 std::string metaLine(const std::string& key, const std::string& value) {
-    std::vector<std::string> fields;
-    fields.push_back("META");
-    fields.push_back(escapeField(key));
-    fields.push_back(escapeField(value));
-    return joinTabs(fields);
-}
-
-std::string columnsLine(const std::vector<std::string>& columns) {
-    std::vector<std::string> fields;
-    fields.push_back("COLUMNS");
-    for (std::size_t index = 0; index < columns.size(); ++index) {
-        fields.push_back(escapeField(columns[index]));
-    }
-    return joinTabs(fields);
-}
-
-std::string rowLine(const std::vector<std::string>& cells) {
-    std::vector<std::string> fields;
-    fields.push_back("ROW");
-    for (std::size_t index = 0; index < cells.size(); ++index) {
-        fields.push_back(escapeField(cells[index]));
-    }
-    return joinTabs(fields);
+    return reportLine("META", {key, value});
 }
 
 std::string summaryLine(const std::string& key, const std::string& value) {
-    std::vector<std::string> fields;
-    fields.push_back("SUMMARY");
-    fields.push_back(escapeField(key));
-    fields.push_back(escapeField(value));
-    return joinTabs(fields);
+    return reportLine("SUMMARY", {key, value});
+}
+
+// 六类报表都先写格式版本、类型、数据版本和生成时间。
+std::vector<std::string> reportHeader(const std::string& kind, std::uint64_t revision,
+                                      const std::string& generatedAt) {
+    return {"SGM_REPORT\t1", metaLine("kind", kind),
+            metaLine("source_revision", std::to_string(revision)), metaLine("generated_at", generatedAt)};
 }
 
 std::string optionalNumber(bool available, double value) {
@@ -91,17 +68,13 @@ ReportText buildStudentGradesReport(const DatabaseState& state, const Student& s
     ReportText report;
     const StudentSummary summary = summarizeStudent(state, student);
 
-    std::vector<std::string> lines;
-    lines.push_back("SGM_REPORT\t1");
-    lines.push_back(metaLine("kind", "StudentGrades"));
-    lines.push_back(metaLine("source_revision", numberText(state.revision)));
-    lines.push_back(metaLine("generated_at", generatedAt));
+    auto lines = reportHeader("StudentGrades", state.revision, generatedAt);
     lines.push_back(metaLine("student_id", student.studentId));
     lines.push_back(metaLine("gpa_policy", "project_linear_4_v1"));
     lines.push_back(metaLine("score_scope", courseFilter.empty() ? "all_required_courses"
                                                                  : "course:" + courseFilter));
     lines.push_back(metaLine("summary_scope", "all_required_courses"));
-    lines.push_back(columnsLine({"course_id", "course_name", "credits", "recorded", "score"}));
+    lines.push_back(reportLine("COLUMNS", {"course_id", "course_name", "credits", "recorded", "score"}));
     // 筛选课程只影响明细行，汇总仍使用该生的全部应修课程。
     for (std::size_t index = 0; index < summary.scores.size(); ++index) {
         const CourseScore& score = summary.scores[index];
@@ -114,12 +87,12 @@ ReportText buildStudentGradesReport(const DatabaseState& state, const Student& s
         cells.push_back(creditsText(state, score.courseId));
         cells.push_back(score.recorded ? "1" : "0");
         cells.push_back(score.recorded ? formatFixed(score.score, 2) : "NA");
-        lines.push_back(rowLine(cells));
+        lines.push_back(reportLine("ROW", cells));
         ++report.rowCount;
     }
 
-    lines.push_back(summaryLine("recorded_count", countText(summary.recordedCount)));
-    lines.push_back(summaryLine("required_count", countText(summary.requiredCount)));
+    lines.push_back(summaryLine("recorded_count", std::to_string(summary.recordedCount)));
+    lines.push_back(summaryLine("required_count", std::to_string(summary.requiredCount)));
     lines.push_back(summaryLine("total", summary.recordedCount > 0 ? formatFixed(summary.total, 2) : "NA"));
     lines.push_back(summaryLine("average", optionalNumber(summary.averageAvailable, summary.average)));
     lines.push_back(summaryLine("gpa", optionalNumber(summary.gpaAvailable, summary.gpa)));
@@ -132,13 +105,9 @@ ReportText buildClassStudentsReport(const DatabaseState& state, const ClassInfo&
     ReportText report;
     const ClassContext context = buildClassContext(state, classInfo);
 
-    std::vector<std::string> lines;
-    lines.push_back("SGM_REPORT\t1");
-    lines.push_back(metaLine("kind", "ClassStudents"));
-    lines.push_back(metaLine("source_revision", numberText(state.revision)));
-    lines.push_back(metaLine("generated_at", generatedAt));
+    auto lines = reportHeader("ClassStudents", state.revision, generatedAt);
     lines.push_back(metaLine("class_id", classInfo.classId));
-    lines.push_back(columnsLine({"student_id", "name", "gender", "grade_level", "class_id", "contact"}));
+    lines.push_back(reportLine("COLUMNS", {"student_id", "name", "gender", "grade_level", "class_id", "contact"}));
 
     for (std::size_t index = 0; index < context.students.size(); ++index) {
         const Student& student = *context.students[index];
@@ -149,11 +118,11 @@ ReportText buildClassStudentsReport(const DatabaseState& state, const ClassInfo&
         cells.push_back(student.gradeLevel);
         cells.push_back(student.classId);
         cells.push_back(student.contact);
-        lines.push_back(rowLine(cells));
+        lines.push_back(reportLine("ROW", cells));
         ++report.rowCount;
     }
 
-    lines.push_back(summaryLine("student_count", countText(context.students.size())));
+    lines.push_back(summaryLine("student_count", std::to_string(context.students.size())));
     report.content = finishDocument(lines);
     return report;
 }
@@ -176,13 +145,9 @@ ReportText buildClassGradesReport(const DatabaseState& state, const ClassInfo& c
     columns.push_back("average");
     columns.push_back("gpa");
 
-    std::vector<std::string> lines;
-    lines.push_back("SGM_REPORT\t1");
-    lines.push_back(metaLine("kind", "ClassGrades"));
-    lines.push_back(metaLine("source_revision", numberText(state.revision)));
-    lines.push_back(metaLine("generated_at", generatedAt));
+    auto lines = reportHeader("ClassGrades", state.revision, generatedAt);
     lines.push_back(metaLine("class_id", classInfo.classId));
-    lines.push_back(columnsLine(columns));
+    lines.push_back(reportLine("COLUMNS", columns));
 
     for (std::size_t index = 0; index < context.students.size(); ++index) {
         const Student& student = *context.students[index];
@@ -197,17 +162,17 @@ ReportText buildClassGradesReport(const DatabaseState& state, const ClassInfo& c
                 findGrade(state, student.studentId, context.courses[courseIndex]->courseId);
             cells.push_back(grade != 0 ? formatHundredths(grade->scoreHundredths) : "NA");
         }
-        cells.push_back(countText(summary.recordedCount));
-        cells.push_back(countText(summary.requiredCount));
+        cells.push_back(std::to_string(summary.recordedCount));
+        cells.push_back(std::to_string(summary.requiredCount));
         cells.push_back(summary.recordedCount > 0 ? formatFixed(summary.total, 2) : "NA");
         cells.push_back(optionalNumber(summary.averageAvailable, summary.average));
         cells.push_back(optionalNumber(summary.gpaAvailable, summary.gpa));
-        lines.push_back(rowLine(cells));
+        lines.push_back(reportLine("ROW", cells));
         ++report.rowCount;
     }
 
-    lines.push_back(summaryLine("student_count", countText(context.students.size())));
-    lines.push_back(summaryLine("course_count", countText(context.courses.size())));
+    lines.push_back(summaryLine("student_count", std::to_string(context.students.size())));
+    lines.push_back(summaryLine("course_count", std::to_string(context.courses.size())));
     report.content = finishDocument(lines);
     return report;
 }
@@ -225,36 +190,32 @@ ReportText buildRankingReport(const DatabaseState& state, const ClassInfo& class
         metricName = "Subject";
     }
 
-    std::vector<std::string> lines;
-    lines.push_back("SGM_REPORT\t1");
-    lines.push_back(metaLine("kind", "Ranking"));
-    lines.push_back(metaLine("source_revision", numberText(state.revision)));
-    lines.push_back(metaLine("generated_at", generatedAt));
+    auto lines = reportHeader("Ranking", state.revision, generatedAt);
     lines.push_back(metaLine("class_id", classInfo.classId));
     lines.push_back(metaLine("rank_metric", metricName));
     if (metric == RankMetric::Subject) {
         lines.push_back(metaLine("course_id", courseId));
     }
     lines.push_back(metaLine("order", order == SortOrder::Ascending ? "Ascending" : "Descending"));
-    lines.push_back(metaLine("participant_count", countText(outcome.participantCount)));
-    lines.push_back(metaLine("excluded_count", countText(outcome.excludedCount)));
-    lines.push_back(columnsLine({"rank", "student_id", "name", "metric", "course_id", "value"}));
+    lines.push_back(metaLine("participant_count", std::to_string(outcome.participantCount)));
+    lines.push_back(metaLine("excluded_count", std::to_string(outcome.excludedCount)));
+    lines.push_back(reportLine("COLUMNS", {"rank", "student_id", "name", "metric", "course_id", "value"}));
 
     for (std::size_t index = 0; index < outcome.rows.size(); ++index) {
         const RankRow& row = outcome.rows[index];
         std::vector<std::string> cells;
-        cells.push_back(countText(row.rank));
+        cells.push_back(std::to_string(row.rank));
         cells.push_back(row.studentId);
         cells.push_back(row.studentName);
         cells.push_back(metricName);
         cells.push_back(metric == RankMetric::Subject ? courseId : std::string("NA"));
         cells.push_back(formatFixed(row.value, 2));
-        lines.push_back(rowLine(cells));
+        lines.push_back(reportLine("ROW", cells));
         ++report.rowCount;
     }
 
-    lines.push_back(summaryLine("participant_count", countText(outcome.participantCount)));
-    lines.push_back(summaryLine("excluded_count", countText(outcome.excludedCount)));
+    lines.push_back(summaryLine("participant_count", std::to_string(outcome.participantCount)));
+    lines.push_back(summaryLine("excluded_count", std::to_string(outcome.excludedCount)));
     report.content = finishDocument(lines);
     return report;
 }
@@ -264,11 +225,7 @@ ReportText buildStatisticsReport(const DatabaseState& state, const ClassInfo& cl
     ReportText report;
     const ClassContext context = buildClassContext(state, classInfo);
 
-    std::vector<std::string> lines;
-    lines.push_back("SGM_REPORT\t1");
-    lines.push_back(metaLine("kind", "Statistics"));
-    lines.push_back(metaLine("source_revision", numberText(state.revision)));
-    lines.push_back(metaLine("generated_at", generatedAt));
+    auto lines = reportHeader("Statistics", state.revision, generatedAt);
     lines.push_back(metaLine("class_id", classInfo.classId));
     if (!courseFilter.empty()) {
         lines.push_back(metaLine("course_id", courseFilter));
@@ -279,7 +236,7 @@ ReportText buildStatisticsReport(const DatabaseState& state, const ClassInfo& cl
         ranges += bandLabel(band);
     }
     lines.push_back(metaLine("band_ranges", ranges));
-    lines.push_back(columnsLine({"class_id", "course_id", "student_count", "recorded_count",
+    lines.push_back(reportLine("COLUMNS", {"class_id", "course_id", "student_count", "recorded_count",
                                  "missing_count", "average", "highest", "lowest", "passed_count",
                                  "failed_count", "pass_rate", "band_0_59", "band_60_69", "band_70_79",
                                  "band_80_89", "band_90_100"}));
@@ -294,23 +251,23 @@ ReportText buildStatisticsReport(const DatabaseState& state, const ClassInfo& cl
         std::vector<std::string> cells;
         cells.push_back(statistics.classId);
         cells.push_back(statistics.courseId);
-        cells.push_back(countText(statistics.studentCount));
-        cells.push_back(countText(statistics.recordedCount));
-        cells.push_back(countText(statistics.missingCount));
+        cells.push_back(std::to_string(statistics.studentCount));
+        cells.push_back(std::to_string(statistics.recordedCount));
+        cells.push_back(std::to_string(statistics.missingCount));
         cells.push_back(optionalNumber(statistics.valuesAvailable, statistics.average));
         cells.push_back(optionalNumber(statistics.valuesAvailable, statistics.highest));
         cells.push_back(optionalNumber(statistics.valuesAvailable, statistics.lowest));
-        cells.push_back(countText(statistics.passedCount));
-        cells.push_back(countText(statistics.failedCount));
+        cells.push_back(std::to_string(statistics.passedCount));
+        cells.push_back(std::to_string(statistics.failedCount));
         cells.push_back(statistics.passRateAvailable ? formatFixed(statistics.passRate, 4) : "NA");
         for (std::size_t band = 0; band < statistics.bands.size(); ++band) {
-            cells.push_back(countText(statistics.bands[band].count));
+            cells.push_back(std::to_string(statistics.bands[band].count));
         }
-        lines.push_back(rowLine(cells));
+        lines.push_back(reportLine("ROW", cells));
         ++report.rowCount;
     }
 
-    lines.push_back(summaryLine("student_count", countText(context.students.size())));
+    lines.push_back(summaryLine("student_count", std::to_string(context.students.size())));
     report.content = finishDocument(lines);
     return report;
 }
@@ -319,17 +276,13 @@ ReportText buildAuditReport(const std::vector<AuditRecord>& records, const Audit
                             std::uint64_t sourceRevision, const std::string& generatedAt) {
     ReportText report;
 
-    std::vector<std::string> lines;
-    lines.push_back("SGM_REPORT\t1");
-    lines.push_back(metaLine("kind", "Audit"));
-    lines.push_back(metaLine("source_revision", numberText(sourceRevision)));
-    lines.push_back(metaLine("generated_at", generatedAt));
+    auto lines = reportHeader("Audit", sourceRevision, generatedAt);
     lines.push_back(metaLine("query_actor_account_id", query.actorAccountId));
     lines.push_back(metaLine("query_action", query.action));
     lines.push_back(metaLine("query_from", query.fromInclusive));
     lines.push_back(metaLine("query_to", query.toExclusive));
     lines.push_back(metaLine("query_keyword", query.keyword));
-    lines.push_back(columnsLine({"log_id", "occurred_at", "actor_known", "actor_account_id",
+    lines.push_back(reportLine("COLUMNS", {"log_id", "occurred_at", "actor_known", "actor_account_id",
                                  "actor_username", "actor_role", "action", "target", "detail",
                                  "outcome"}));
 
@@ -353,11 +306,11 @@ ReportText buildAuditReport(const std::vector<AuditRecord>& records, const Audit
         cells.push_back(event.target);
         cells.push_back(event.detail);
         cells.push_back(errorCodeName(event.outcome));
-        lines.push_back(rowLine(cells));
+        lines.push_back(reportLine("ROW", cells));
         ++report.rowCount;
     }
 
-    lines.push_back(summaryLine("record_count", countText(records.size())));
+    lines.push_back(summaryLine("record_count", std::to_string(records.size())));
     report.content = finishDocument(lines);
     return report;
 }

@@ -105,6 +105,29 @@ SGM_TEST(ranking_total_ascending_keeps_ranks) {
     SGM_CHECK_EQ(outcome.rows[2].rank, std::size_t(1));
 }
 
+// 两人并列第二，升序时第四名先显示，两位第二名仍按学号排序。
+SGM_TEST(ranking_subject_tie_in_both_orders) {
+    DatabaseState state = fixture::sampleState();
+    for (auto& grade : state.grades) {
+        if (grade.studentId == "S002" && grade.courseId == "CPP") grade.scoreHundredths = 8000;
+    }
+    const ClassInfo* group = findClass(state, "C01");
+    SGM_CHECK(group != 0);
+    const RankOutcome asc = rankStudents(state, *group, RankMetric::Subject, "CPP", SortOrder::Ascending);
+    const RankOutcome desc = rankStudents(state, *group, RankMetric::Subject, "CPP", SortOrder::Descending);
+    SGM_CHECK_EQ(asc.rows.size(), std::size_t(4));
+    SGM_CHECK_EQ(desc.rows.size(), std::size_t(4));
+    for (const auto* result : {&asc, &desc}) {
+        SGM_CHECK_EQ(result->rows[1].studentId, std::string("S002"));
+        SGM_CHECK_EQ(result->rows[2].studentId, std::string("S004"));
+        SGM_CHECK_EQ(result->rows[1].rank, std::size_t(2));
+        SGM_CHECK_EQ(result->rows[2].rank, std::size_t(2));
+    }
+    SGM_CHECK_EQ(asc.rows.front().rank, std::size_t(4));
+    SGM_CHECK_EQ(asc.rows.back().rank, std::size_t(1));
+    SGM_CHECK_EQ(desc.rows.front().rank, std::size_t(1));
+    SGM_CHECK_EQ(desc.rows.back().rank, std::size_t(4));
+}
 SGM_TEST(ranking_subject_cpp) {
     const DatabaseState state = fixture::sampleState();
     const ClassInfo* classInfo = findClass(state, "C01");

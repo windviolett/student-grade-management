@@ -249,64 +249,33 @@ RankOutcome rankStudents(const DatabaseState& state, const ClassInfo& classInfo,
         }
         entries.push_back(entry);
     }
-    // 按成绩从高到低确定名次，同分时按学号排序，使多次查询顺序一致。
-    std::sort(entries.begin(), entries.end(), [metric](const Entry& left, const Entry& right) {
-        if (better(left, right, metric)) {
-            return true;
-        }
-        if (better(right, left, metric)) {
-            return false;
-        }
+    // 只按展示顺序排一次，同分时始终按学号升序。
+    const bool ascending = order == SortOrder::Ascending;
+    std::sort(entries.begin(), entries.end(), [metric, ascending](const Entry& left, const Entry& right) {
+        if (better(left, right, metric)) return !ascending;
+        if (better(right, left, metric)) return ascending;
         return left.student->studentId < right.student->studentId;
     });
 
-    // 并列者共享名次，下一名按实际位置编号。例如两人并列第二，下一人排第四。
-    std::vector<std::size_t> ranks(entries.size(), 0);
-    for (std::size_t index = 0; index < entries.size(); ++index) {
-        if (index > 0 && sameValue(entries[index], entries[index - 1], metric)) {
-            ranks[index] = ranks[index - 1];
-        } else {
-            ranks[index] = index + 1;
+    outcome.rows.reserve(entries.size());
+    for (std::size_t first = 0; first < entries.size();) {
+        std::size_t end = first + 1;
+        while (end < entries.size() && sameValue(entries[first], entries[end], metric)) {
+            ++end;
         }
-    }
 
-    if (order == SortOrder::Ascending) {
-        // 升序只改展示顺序，名次仍按分数越高越靠前计算。
-        std::vector<std::pair<std::size_t, std::size_t> > ordered;  // 每一对保存原下标和对应名次。
-        for (std::size_t index = 0; index < entries.size(); ++index) {
-            ordered.push_back(std::make_pair(index, ranks[index]));
-        }
-        std::sort(ordered.begin(), ordered.end(),
-                  [&entries, metric](const std::pair<std::size_t, std::size_t>& left,
-                                     const std::pair<std::size_t, std::size_t>& right) {
-                      const Entry& a = entries[left.first];
-                      const Entry& b = entries[right.first];
-                      if (better(b, a, metric)) {
-                          return true;
-                      }
-                      if (better(a, b, metric)) {
-                          return false;
-                      }
-                      return a.student->studentId < b.student->studentId;
-                  });
-        for (std::size_t index = 0; index < ordered.size(); ++index) {
-            const Entry& entry = entries[ordered[index].first];
+        // 名次等于高分人数加一。升序时高分在本组之后，降序时在本组之前。
+        const std::size_t higher = ascending ? entries.size() - end : first;
+        for (std::size_t index = first; index < end; ++index) {
+            const Entry& entry = entries[index];
             RankRow row;
             row.studentId = entry.student->studentId;
             row.studentName = entry.student->name;
             row.value = entryValue(entry, metric);
-            row.rank = ordered[index].second;
+            row.rank = higher + 1;
             outcome.rows.push_back(row);
         }
-    } else {
-        for (std::size_t index = 0; index < entries.size(); ++index) {
-            RankRow row;
-            row.studentId = entries[index].student->studentId;
-            row.studentName = entries[index].student->name;
-            row.value = entryValue(entries[index], metric);
-            row.rank = ranks[index];
-            outcome.rows.push_back(row);
-        }
+        first = end;
     }
 
     outcome.participantCount = entries.size();
