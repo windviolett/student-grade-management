@@ -12,22 +12,11 @@
 #include <iostream>
 #include <sstream>
 #include <iomanip>
+#include <utility>
 
 namespace sgm {
 namespace academic {
-
 namespace {
-
-
-
-template <typename T>
-Result<T> notImplementedResult(const char* method) {
-    return Result<T>::failure(
-        ErrorCode::NotImplemented,
-        std::string(method) + " is not implemented yet"
-    );
-}
-
 // 以班级档案中的教师编号判断带班关系，班级调整后权限随之更新。
 bool teacherOwnsClass(
     const Principal& principal,
@@ -64,18 +53,38 @@ bool canAccessStudent(
     return false;
 }
 
-// 根据学号查找学生
-std::vector<Student>::const_iterator findStudent(
-    const DatabaseState& state,
-    const Id& studentId
-) {
-    return std::find_if(
-        state.students.begin(),
-        state.students.end(),
-        [&studentId](const Student& student) {
-            return student.studentId == studentId;
-        }
-    );
+// 调用时传入编号字段（如 &Student::studentId），查询和修改沿用同一套匹配规则。
+template <typename Rows, typename T>
+auto findById(Rows& rows, const Id& id, Id T::*field) -> decltype(rows.begin()) {
+    return std::find_if(rows.begin(), rows.end(), [&](const T& row) {
+        return row.*field == id;
+    });
+}
+
+std::vector<Student>::const_iterator findStudent(const DatabaseState& state, const Id& id) {
+    return findById(state.students, id, &Student::studentId);
+}
+
+// 先校验整批关联关系，再一次移除命中编号的记录。
+template <typename T>
+void eraseByIds(std::vector<T>& rows, const std::set<Id>& ids, Id T::*field) {
+    rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const T& row) {
+        return ids.count(row.*field) != 0;
+    }), rows.end());
+}
+
+bool hasCourse(const ClassInfo& group, const Id& courseId) {
+    return std::find(group.courseIds.begin(), group.courseIds.end(), courseId) != group.courseIds.end();
+}
+
+Status checkWriteMode(WriteMode mode, bool exists, const std::string& type) {
+    if (mode == WriteMode::CreateOnly && exists) {
+        return Status::failure(ErrorCode::AlreadyExists, type + " already exists");
+    }
+    if (mode == WriteMode::UpdateOnly && !exists) {
+        return Status::failure(ErrorCode::NotFound, type + " does not exist");
+    }
+    return Status::success();
 }
 
 // 创建审计事件
@@ -138,6 +147,39 @@ Status failureWithAudit(
     return Status::failure(code, message);
 }
 
+// 一次写操作只对应一个操作者和一份快照。失败立即记日志，成功日志随数据一并提交。
+class AcademicBatch {
+public:
+    AcademicBatch(IDataStore& store, IAuditSink& audit, const Principal& actor,
+                  const DatabaseState& state, const std::string& action)
+        : store_(store), audit_(audit), actor_(actor), state_(state), action_(action) {}
+
+    Status fail(const Id& target, ErrorCode code, const std::string& message) const {
+        return failureWithAudit(audit_, &actor_, &state_, action_, target, code, message);
+    }
+
+    Status fail(const Id& target, const Status& error) const {
+        return fail(target, error.code, error.message);
+    }
+
+    void record(const Id& target, const std::string& detail) {
+        events_.push_back(makeAuditEvent(&actor_, &state_, action_, target, detail, ErrorCode::Ok));
+    }
+
+    Status commit(const Id& target) {
+        const Status saved = store_.commit(state_.revision, state_, events_);
+        return saved.ok() ? Status::success() : fail(target, saved);
+    }
+
+private:
+    IDataStore& store_;
+    IAuditSink& audit_;
+    const Principal& actor_;
+    const DatabaseState& state_;
+    const std::string action_;
+    std::vector<AuditEvent> events_;
+};
+
 // 查询结果发生错误时记录审计
 template <typename T>
 Result<T> resultFailureWithAudit(
@@ -181,7 +223,6 @@ Status recordReadSuccess(
 }
 // 最小存储单位是百分之一分。例如 85.50 分保存为整数 8550。
 bool convertScore(double score, int& hundredths) {
-
     // 检查是否为有限数，并且在 0~100 之间
     if (!std::isfinite(score) || score < 0.0 || score > 100.0) {
         return false;
@@ -199,11 +240,8 @@ bool convertScore(double score, int& hundredths) {
     return true;
 }
 
-
-
 // 成绩更新时间统一写为东八区时间，与基础模块保存的日志格式一致。
 std::string currentTimestampPlus0800() {
-
     std::time_t now = std::time(NULL);
 
     // UTC 时间加 8 小时
@@ -228,8 +266,44 @@ std::string currentTimestampPlus0800() {
 
     return std::string(buffer);
 }
+
+// 学号和课程编号共同确定一条成绩，手工录分、导入和删除共用此查找规则。
+std::vector<GradeRecord>::iterator findGrade(
+    std::vector<GradeRecord>& grades, const Id& studentId, const Id& courseId
+) {
+    return std::find_if(grades.begin(), grades.end(), [&](const GradeRecord& grade) {
+        return grade.studentId == studentId && grade.courseId == courseId;
+    });
 }
 
+enum class GradeChange { Inserted, Updated };
+
+// 只改本批的快照，整批校验通过后再提交。更新时同时替换分数、时间和操作人。
+Result<GradeChange> writeGrade(
+    DatabaseState& state, const Id& studentId, const Id& courseId,
+    int scoreHundredths, const Id& accountId
+) {
+    GradeRecord record;
+    record.studentId = studentId;
+    record.courseId = courseId;
+    record.scoreHundredths = scoreHundredths;
+    record.updatedAt = currentTimestampPlus0800();
+    record.updatedBy = accountId;
+    if (record.updatedAt.empty()) {
+        return Result<GradeChange>::failure(
+            ErrorCode::IoError, "Cannot generate grade update timestamp"
+        );
+    }
+
+    auto existing = findGrade(state.grades, studentId, courseId);
+    if (existing == state.grades.end()) {
+        state.grades.push_back(record);
+        return Result<GradeChange>::success(GradeChange::Inserted);
+    }
+    *existing = record;
+    return Result<GradeChange>::success(GradeChange::Updated);
+}
+}
 
 class AcademicService : public IAcademicService {
 public:
@@ -249,32 +323,11 @@ public:
         const SessionToken& token,
         const StudentQuery& query
     ) override {
-
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return resultFailureWithAudit<std::vector<Student> >(
-                audit_, NULL, NULL, "student.search", "",
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState state = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return resultFailureWithAudit<std::vector<Student> >(
-                audit_, NULL, &state, "student.search", "",
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
-        Status listPermission = access_.check(
-            token, Operation::ReadStudent, ResourceScope()
-        );
+        DatabaseState state;
+        Principal principal;
+        const Status ready = loadContext(token, "student.search", "", state, principal);
+        if (!ready.ok()) return Result<std::vector<Student> >::failure(ready.code, ready.message);
+        Status listPermission = access_.check(token, Operation::ReadStudent, ResourceScope());
         if (!listPermission.ok()) {
             return resultFailureWithAudit<std::vector<Student> >(
                 audit_, &principal, &state, "student.search", "",
@@ -284,10 +337,7 @@ public:
 
         // 指定班级时，先检查班级是否存在
         if (!query.classId.empty()) {
-
-            Status idStatus = detail::validateId(
-                query.classId, "classId"
-            );
+            Status idStatus = detail::validateId(query.classId, "classId");
 
             if (!idStatus.ok()) {
                 return resultFailureWithAudit<std::vector<Student> >(
@@ -315,7 +365,6 @@ public:
 
             // 学生不能通过指定班级查询其他同学
             if (principal.role == Role::Student) {
-
                 bool ownClass = false;
 
                 for (const Student& student : state.students) {
@@ -338,7 +387,6 @@ public:
             // 教师只能查询自己负责的班级
             if (principal.role == Role::Teacher &&
                 !teacherOwnsClass(principal, query.classId, state)) {
-
                 return resultFailureWithAudit<std::vector<Student> >(
                     audit_, &principal, &state, "student.search",
                     query.classId, ErrorCode::PermissionDenied,
@@ -349,9 +397,7 @@ public:
             ResourceScope classScope;
             classScope.classId = query.classId;
 
-            Status permission = access_.check(
-                token, Operation::ReadStudent, classScope
-            );
+            Status permission = access_.check(token, Operation::ReadStudent, classScope);
 
             if (!permission.ok()) {
                 return resultFailureWithAudit<std::vector<Student> >(
@@ -364,7 +410,6 @@ public:
         std::vector<Student> result;
 
         for (const Student& student : state.students) {
-
             // 按班级筛选
             if (!query.classId.empty() &&
                 student.classId != query.classId) {
@@ -373,7 +418,6 @@ public:
 
             // 按学号或姓名关键词筛选
             if (!query.keyword.empty()) {
-
                 bool matchId =
                     student.studentId.find(query.keyword) != std::string::npos;
 
@@ -394,12 +438,9 @@ public:
             scope.studentId = student.studentId;
             scope.classId = student.classId;
 
-            Status permission = access_.check(
-                token, Operation::ReadStudent, scope
-            );
+            Status permission = access_.check(token, Operation::ReadStudent, scope);
 
             if (!permission.ok()) {
-
                 if (permission.code == ErrorCode::PermissionDenied) {
                     continue;
                 }
@@ -427,35 +468,15 @@ public:
         return Result<std::vector<Student> >::success(result);
     }
 
-
     // 查询单个学生
     Result<Student> getStudent(
         const SessionToken& token,
         const Id& studentId
     ) override {
-
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return resultFailureWithAudit<Student>(
-                audit_, NULL, NULL, "student.get", studentId,
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState state = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return resultFailureWithAudit<Student>(
-                audit_, NULL, &state, "student.get", studentId,
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
+        DatabaseState state;
+        Principal principal;
+        const Status ready = loadContext(token, "student.get", studentId, state, principal);
+        if (!ready.ok()) return Result<Student>::failure(ready.code, ready.message);
 
         if (!detail::validateId(studentId, "studentId").ok()) {
             return resultFailureWithAudit<Student>(
@@ -486,10 +507,7 @@ public:
         scope.studentId = it->studentId;
         scope.classId = it->classId;
 
-        Status permission = access_.check(
-            token, Operation::ReadStudent, scope
-        );
-
+        Status permission = access_.check(token, Operation::ReadStudent, scope);
         if (!permission.ok()) {
             return resultFailureWithAudit<Student>(
                 audit_, &principal, &state, "student.get", studentId,
@@ -510,13 +528,11 @@ public:
         return Result<Student>::success(*it);
     }
 
-
     // 管理员批量创建学生
     Status createStudents(
         const SessionToken& token,
         const std::vector<Student>& students
     ) override {
-
         Result<Principal> principalResult = access_.principal(token);
 
         if (!principalResult.ok()) {
@@ -537,10 +553,7 @@ public:
             );
         }
 
-        Status permission = access_.check(
-            token, Operation::CreateStudent, ResourceScope()
-        );
-
+        Status permission = access_.check(token, Operation::CreateStudent, ResourceScope());
         if (!permission.ok()) {
             return failureWithAudit(
                 audit_, &principal, NULL, "student.create", "",
@@ -578,7 +591,8 @@ public:
             );
         }
 
-        DatabaseState nextState = snapshot.value;
+        DatabaseState& nextState = snapshot.value;
+        AcademicBatch batch(store_, audit_, principal, nextState, "student.create");
 
         // 加入副本，原始数据不会被直接修改
         for (const Student& student : students) {
@@ -587,187 +601,74 @@ public:
 
         // 检查 ID 唯一性和所有数据关联
         validation = detail::validateDatabaseState(nextState);
+        if (!validation.ok()) return batch.fail("", validation);
 
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "student.create", "",
-                validation.code, validation.message
-            );
-        }
+        batch.record("", "Created " + std::to_string(students.size()) + " students");
 
-        AuditEvent event = makeAuditEvent(
-            &principal, &snapshot.value,
-            "student.create", "",
-            "Created " + std::to_string(students.size()) + " students",
-            ErrorCode::Ok
-        );
-
-        std::vector<AuditEvent> events;
-        events.push_back(event);
-
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "student.create", "",
-                committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit("");
     }
-
 
     // 修改学生资料
     Status updateStudent(
         const SessionToken& token,
         const Student& student
     ) override {
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "student.update", student.studentId, nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "student.update");
 
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return failureWithAudit(
-                audit_, NULL, NULL, "student.update",
-                student.studentId,
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState nextState = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return failureWithAudit(
-                audit_, NULL, &nextState, "student.update",
-                student.studentId,
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
-
-        std::vector<Student>::iterator it = std::find_if(
-            nextState.students.begin(),
-            nextState.students.end(),
-            [&student](const Student& item) {
-                return item.studentId == student.studentId;
-            }
-        );
+        const auto it = findById(nextState.students, student.studentId, &Student::studentId);
 
         if (it == nextState.students.end()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "student.update", student.studentId,
-                ErrorCode::NotFound, "Student does not exist"
-            );
+            return batch.fail(student.studentId, ErrorCode::NotFound, "Student does not exist");
         }
 
         Student oldStudent = *it;
 
         // 学生本人不可修改资料
         if (principal.role == Role::Student) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "student.update", student.studentId,
-                ErrorCode::PermissionDenied,
-                "Students cannot modify student records"
-            );
+            return batch.fail(student.studentId, ErrorCode::PermissionDenied,
+                "Students cannot modify student records");
         }
 
         // 教师只能修改自己班级的学生
         if (principal.role == Role::Teacher &&
             !canAccessStudent(principal, oldStudent, nextState)) {
-
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "student.update", student.studentId,
-                ErrorCode::PermissionDenied,
-                "Teacher cannot modify another class"
-            );
+            return batch.fail(student.studentId, ErrorCode::PermissionDenied,
+                "Teacher cannot modify another class");
         }
 
         ResourceScope scope;
         scope.studentId = oldStudent.studentId;
         scope.classId = oldStudent.classId;
 
-        Status permission = access_.check(
-            token, Operation::EditStudent, scope
-        );
-
-        if (!permission.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "student.update", student.studentId,
-                permission.code, permission.message
-            );
-        }
+        Status permission = access_.check(token, Operation::EditStudent, scope);
+        if (!permission.ok()) return batch.fail(student.studentId, permission);
 
         // 学号创建后不可修改
         if (student.studentId != oldStudent.studentId) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "student.update", student.studentId,
-                ErrorCode::InvalidArgument,
-                "Student ID cannot be changed"
-            );
+            return batch.fail(student.studentId, ErrorCode::InvalidArgument,
+                "Student ID cannot be changed");
         }
 
         // 教师可以改姓名、性别和联系方式。转班、调整年级由管理员处理。
-        if (principal.role == Role::Teacher) {
-
-            if (student.classId != oldStudent.classId ||
-                student.gradeLevel != oldStudent.gradeLevel) {
-
-                return failureWithAudit(
-                    audit_, &principal, &nextState,
-                    "student.update", student.studentId,
-                    ErrorCode::PermissionDenied,
-                    "Teacher cannot change class or grade level"
-                );
-            }
+        const bool changingClass = student.classId != oldStudent.classId;
+        if (principal.role == Role::Teacher &&
+            (changingClass || student.gradeLevel != oldStudent.gradeLevel)) {
+            return batch.fail(student.studentId, ErrorCode::PermissionDenied,
+                "Teacher cannot change class or grade level");
         }
 
-        // 转班前检查已有成绩是否仍属于目标班级开设的课程
-        if (student.classId != oldStudent.classId) {
-
-            std::vector<ClassInfo>::const_iterator targetClass =
-                std::find_if(
-                    nextState.classes.begin(),
-                    nextState.classes.end(),
-                    [&student](const ClassInfo& item) {
-                        return item.classId == student.classId;
-                    }
-                );
-
+        // 转班前核对已有成绩。目标班不存在的情况交给下方的整体验证处理。
+        if (changingClass) {
+            const auto targetClass = findById(nextState.classes, student.classId, &ClassInfo::classId);
             if (targetClass != nextState.classes.end()) {
-
-                for (const GradeRecord& grade : nextState.grades) {
-
-                    if (grade.studentId != student.studentId) {
-                        continue;
-                    }
-
-                    bool courseAssigned =
-                        std::find(
-                            targetClass->courseIds.begin(),
-                            targetClass->courseIds.end(),
-                            grade.courseId
-                        ) != targetClass->courseIds.end();
-
-                    if (!courseAssigned) {
-                        return failureWithAudit(
-                            audit_, &principal, &snapshot.value,
-                            "student.update", student.studentId,
-                            ErrorCode::InUse,
-                            "Student has grades for courses not assigned to the target class"
-                        );
+                for (const auto& grade : nextState.grades) {
+                    if (grade.studentId == student.studentId && !hasCourse(*targetClass, grade.courseId)) {
+                        return batch.fail(student.studentId, ErrorCode::InUse,
+                            "Student has grades for courses not assigned to the target class");
                     }
                 }
             }
@@ -775,209 +676,78 @@ public:
         *it = student;
 
         Status validation = detail::validateDatabaseState(nextState);
+        if (!validation.ok()) return batch.fail(student.studentId, validation);
 
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "student.update", student.studentId,
-                validation.code, validation.message
-            );
-        }
+        batch.record(student.studentId, "Updated student information");
 
-        AuditEvent event = makeAuditEvent(
-            &principal, &snapshot.value,
-            "student.update", student.studentId,
-            "Updated student information", ErrorCode::Ok
-        );
-
-        std::vector<AuditEvent> events;
-        events.push_back(event);
-
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "student.update", student.studentId,
-                committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit(student.studentId);
     }
-
 
     // 批量删除学生前先查账号绑定，删除时同步移除对应成绩。
 
+    Status deleteStudents(
+        const SessionToken& token,
+        const std::vector<Id>& studentIds
+    ) override {
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "student.delete", "", nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "student.delete");
 
-Status deleteStudents(
-    const SessionToken& token,
-    const std::vector<Id>& studentIds
-) override {
-
-    Result<DatabaseState> snapshot = store_.snapshot();
-
-    if (!snapshot.ok()) {
-        return failureWithAudit(
-            audit_, NULL, NULL, "student.delete", "",
-            snapshot.status.code, snapshot.status.message
-        );
-    }
-
-    DatabaseState nextState = snapshot.value;
-
-    Result<Principal> principalResult = access_.principal(token);
-
-    if (!principalResult.ok()) {
-        return failureWithAudit(
-            audit_, NULL, &nextState, "student.delete", "",
-            principalResult.status.code,
-            principalResult.status.message
-        );
-    }
-
-    Principal principal = principalResult.value;
-
-    // 只有管理员可以删除学生
-    if (principal.role != Role::Admin) {
-        return failureWithAudit(
-            audit_, &principal, &nextState, "student.delete", "",
-            ErrorCode::PermissionDenied,
-            "Only administrators can delete students"
-        );
-    }
-
-    if (studentIds.empty()) {
-        return failureWithAudit(
-            audit_, &principal, &nextState, "student.delete", "",
-            ErrorCode::InvalidArgument,
-            "Student ID list cannot be empty"
-        );
-    }
-
-    // 检查删除目标的 ID 格式和重复情况
-    Status validation =
-        detail::validateUniqueIds(studentIds, "studentIds");
-
-    if (!validation.ok()) {
-        return failureWithAudit(
-            audit_, &principal, &nextState, "student.delete", "",
-            validation.code, validation.message
-        );
-    }
-
-    std::vector<AuditEvent> events;
-
-    // 逐个验证删除目标
-    for (const Id& studentId : studentIds) {
-
-        std::vector<Student>::const_iterator it =
-            findStudent(nextState, studentId);
-
-        if (it == nextState.students.end()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "student.delete", studentId,
-                ErrorCode::NotFound,
-                "Student does not exist"
-            );
+        // 只有管理员可以删除学生
+        if (principal.role != Role::Admin) {
+            return batch.fail("", ErrorCode::PermissionDenied,
+                "Only administrators can delete students");
         }
 
-        ResourceScope scope;
-        scope.studentId = studentId;
-        scope.classId = it->classId;
-
-        Status permission = access_.check(
-            token, Operation::DeleteStudent, scope
-        );
-
-        if (!permission.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "student.delete", studentId,
-                permission.code, permission.message
-            );
+        if (studentIds.empty()) {
+            return batch.fail("", ErrorCode::InvalidArgument, "Student ID list cannot be empty");
         }
 
-        // 学生仍有登录账号时，须先通过账号服务解除绑定。
-        for (const AccountRecord& account : nextState.accounts) {
+        // 检查删除目标的 ID 格式和重复情况
+        Status validation =
+            detail::validateUniqueIds(studentIds, "studentIds");
+        if (!validation.ok()) return batch.fail("", validation);
 
-            if (account.info.role == Role::Student &&
-                account.info.studentId == studentId) {
+        // 逐个验证删除目标
+        for (const Id& studentId : studentIds) {
+            std::vector<Student>::const_iterator it =
+                findStudent(nextState, studentId);
 
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "student.delete", studentId,
-                    ErrorCode::InUse,
-                    "Delete the linked student account first"
-                );
+            if (it == nextState.students.end()) {
+                return batch.fail(studentId, ErrorCode::NotFound, "Student does not exist");
             }
+
+            ResourceScope scope;
+            scope.studentId = studentId;
+            scope.classId = it->classId;
+
+            Status permission = access_.check(token, Operation::DeleteStudent, scope);
+
+            if (!permission.ok()) return batch.fail(studentId, permission);
+
+            // 学生仍有登录账号时，须先通过账号服务解除绑定。
+            for (const AccountRecord& account : nextState.accounts) {
+                if (account.info.role == Role::Student &&
+                    account.info.studentId == studentId) {
+                    return batch.fail(studentId, ErrorCode::InUse,
+                        "Delete the linked student account first");
+                }
+            }
+
+            // 为本次删除准备审计事件
+            batch.record(studentId, "Deleted student profile and related grades");
         }
 
-        // 为本次删除准备审计事件
-        events.push_back(makeAuditEvent(
-            &principal,
-            &snapshot.value,
-            "student.delete",
-            studentId,
-            "Deleted student profile and related grades",
-            ErrorCode::Ok
-        ));
+        // 学生档案和成绩按同一批学号一起删除。
+        const std::set<Id> removed(studentIds.begin(), studentIds.end());
+        eraseByIds(nextState.students, removed, &Student::studentId);
+        eraseByIds(nextState.grades, removed, &GradeRecord::studentId);
+
+        // 所有检查通过后，一次性提交
+        return batch.commit("");
     }
-
-    // 删除学生档案
-    nextState.students.erase(
-        std::remove_if(
-            nextState.students.begin(),
-            nextState.students.end(),
-            [&studentIds](const Student& student) {
-                return std::find(
-                    studentIds.begin(),
-                    studentIds.end(),
-                    student.studentId
-                ) != studentIds.end();
-            }
-        ),
-        nextState.students.end()
-    );
-
-    // 同时删除这些学生的所有成绩
-    nextState.grades.erase(
-        std::remove_if(
-            nextState.grades.begin(),
-            nextState.grades.end(),
-            [&studentIds](const GradeRecord& grade) {
-                return std::find(
-                    studentIds.begin(),
-                    studentIds.end(),
-                    grade.studentId
-                ) != studentIds.end();
-            }
-        ),
-        nextState.grades.end()
-    );
-
-    // 所有检查通过后，一次性提交
-    Status committed = store_.commit(
-        snapshot.value.revision,
-        nextState,
-        events
-    );
-
-    if (!committed.ok()) {
-        return failureWithAudit(
-            audit_, &principal, &snapshot.value,
-            "student.delete", "",
-            committed.code, committed.message
-        );
-    }
-
-    return Status::success();
-}
-
-
 
     // ==================== 班级管理 ====================
 
@@ -986,32 +756,11 @@ Status deleteStudents(
     Result<std::vector<ClassInfo> > listClasses(
         const SessionToken& token
     ) override {
-
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return resultFailureWithAudit<std::vector<ClassInfo> >(
-                audit_, NULL, NULL, "class.list", "",
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState state = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return resultFailureWithAudit<std::vector<ClassInfo> >(
-                audit_, NULL, &state, "class.list", "",
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
-        Status listPermission = access_.check(
-            token, Operation::ReadClasses, ResourceScope()
-        );
+        DatabaseState state;
+        Principal principal;
+        const Status ready = loadContext(token, "class.list", "", state, principal);
+        if (!ready.ok()) return Result<std::vector<ClassInfo> >::failure(ready.code, ready.message);
+        Status listPermission = access_.check(token, Operation::ReadClasses, ResourceScope());
         if (!listPermission.ok()) {
             return resultFailureWithAudit<std::vector<ClassInfo> >(
                 audit_, &principal, &state, "class.list", "",
@@ -1022,7 +771,6 @@ Status deleteStudents(
         std::vector<ClassInfo> result;
 
         for (const ClassInfo& item : state.classes) {
-
             bool visible = false;
 
             if (principal.role == Role::Admin) {
@@ -1048,9 +796,7 @@ Status deleteStudents(
             ResourceScope scope;
             scope.classId = item.classId;
 
-            Status permission = access_.check(
-                token, Operation::ReadClasses, scope
-            );
+            Status permission = access_.check(token, Operation::ReadClasses, scope);
 
             if (!permission.ok()) {
                 if (permission.code == ErrorCode::PermissionDenied) {
@@ -1079,336 +825,128 @@ Status deleteStudents(
         return Result<std::vector<ClassInfo> >::success(result);
     }
 
-
     // 新增或修改班级
     Status saveClass(
         const SessionToken& token,
         const ClassInfo& classInfo,
         WriteMode mode
     ) override {
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "class.save", classInfo.classId, nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "class.save");
 
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return failureWithAudit(
-                audit_, NULL, NULL, "class.save", classInfo.classId,
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState nextState = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return failureWithAudit(
-                audit_, NULL, &nextState, "class.save",
-                classInfo.classId,
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
-
-        // 只有管理员可以维护班级
-        if (principal.role != Role::Admin) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "class.save",
-                classInfo.classId, ErrorCode::PermissionDenied,
-                "Only administrators can manage classes"
-            );
-        }
-
-        // 新增班级还未入库。先检查管理员权限，再在快照中验证班级。
-        Status permission = access_.check(
-            token, Operation::ManageClasses, ResourceScope()
+        const Status permission = checkAdminOperation(
+            token, principal, Operation::ManageClasses, "Only administrators can manage classes"
         );
-
-        if (!permission.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "class.save",
-                classInfo.classId, permission.code, permission.message
-            );
-        }
+        if (!permission.ok()) return batch.fail(classInfo.classId, permission);
 
         // 检查班级 ID 格式
-        Status validation = detail::validateId(
-            classInfo.classId, "classId"
-        );
-
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "class.save",
-                classInfo.classId, validation.code, validation.message
-            );
-        }
+        Status validation = detail::validateId(classInfo.classId, "classId");
+        if (!validation.ok()) return batch.fail(classInfo.classId, validation);
 
         // 检查班级课程列表是否重复
-        validation = detail::validateUniqueIds(
-            classInfo.courseIds, "courseIds"
-        );
-
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "class.save",
-                classInfo.classId, validation.code, validation.message
-            );
-        }
+        validation = detail::validateUniqueIds(classInfo.courseIds, "courseIds");
+        if (!validation.ok()) return batch.fail(classInfo.classId, validation);
 
         // 查找现有班级
-        std::vector<ClassInfo>::iterator it = std::find_if(
-            nextState.classes.begin(),
-            nextState.classes.end(),
-            [&classInfo](const ClassInfo& item) {
-                return item.classId == classInfo.classId;
-            }
-        );
+        const auto it = findById(nextState.classes, classInfo.classId, &ClassInfo::classId);
 
-        // CreateOnly：只能新增
-        if (mode == WriteMode::CreateOnly &&
-            it != nextState.classes.end()) {
-
-            return failureWithAudit(
-                audit_, &principal, &nextState, "class.save",
-                classInfo.classId, ErrorCode::AlreadyExists,
-                "Class already exists"
-            );
-        }
-
-        // UpdateOnly：只能修改已有班级
-        if (mode == WriteMode::UpdateOnly &&
-            it == nextState.classes.end()) {
-
-            return failureWithAudit(
-                audit_, &principal, &nextState, "class.save",
-                classInfo.classId, ErrorCode::NotFound,
-                "Class does not exist"
-            );
-        }
+        const Status allowed = checkWriteMode(mode, it != nextState.classes.end(), "Class");
+        if (!allowed.ok()) return batch.fail(classInfo.classId, allowed);
 
         // 修改班级课程前，检查本班已有成绩是否仍对应新课程列表
         if (it != nextState.classes.end()) {
             for (const GradeRecord& grade : nextState.grades) {
-                std::vector<Student>::const_iterator student =
-                    std::find_if(
-                        nextState.students.begin(),
-                        nextState.students.end(),
-                        [&grade](const Student& item) {
-                            return item.studentId == grade.studentId;
-                        }
-                    );
+                const auto student = findStudent(nextState, grade.studentId);
 
                 if (student == nextState.students.end() ||
                     student->classId != classInfo.classId) {
                     continue;
                 }
 
-                bool courseStillAssigned =
-                    std::find(
-                        classInfo.courseIds.begin(),
-                        classInfo.courseIds.end(),
-                        grade.courseId
-                    ) != classInfo.courseIds.end();
-
-                if (!courseStillAssigned) {
-                    return failureWithAudit(
-                        audit_, &principal, &snapshot.value,
-                        "class.save", classInfo.classId,
-                        ErrorCode::InUse,
-                        "Class has grades for courses being removed"
-                    );
+                if (!hasCourse(classInfo, grade.courseId)) {
+                    return batch.fail(classInfo.classId, ErrorCode::InUse,
+                        "Class has grades for courses being removed");
                 }
             }
         }
 
         if (mode == WriteMode::CreateOnly) {
             nextState.classes.push_back(classInfo);
-        }
-        else {
+        } else {
             *it = classInfo;
         }
 
         // 检查班主任、课程和学生等数据关联
         validation = detail::validateDatabaseState(nextState);
-
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value, "class.save",
-                classInfo.classId, validation.code, validation.message
-            );
-        }
+        if (!validation.ok()) return batch.fail(classInfo.classId, validation);
 
         // 创建成功操作的审计事件
-        std::vector<AuditEvent> events;
 
-        events.push_back(makeAuditEvent(
-            &principal, &snapshot.value,
-            "class.save", classInfo.classId,
-            "Saved class information", ErrorCode::Ok
-        ));
+        batch.record(classInfo.classId, "Saved class information");
 
-        // 一次性提交
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value, "class.save",
-                classInfo.classId, committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit(classInfo.classId);
     }
-
 
     // 删除班级
     Status deleteClasses(
         const SessionToken& token,
         const std::vector<Id>& classIds
     ) override {
-
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return failureWithAudit(
-                audit_, NULL, NULL, "class.delete", "",
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState nextState = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return failureWithAudit(
-                audit_, NULL, &nextState, "class.delete", "",
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "class.delete", "", nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "class.delete");
 
         // 只有管理员可以删除班级
         if (principal.role != Role::Admin) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "class.delete", "",
-                ErrorCode::PermissionDenied,
-                "Only administrators can delete classes"
-            );
+            return batch.fail("", ErrorCode::PermissionDenied,
+                "Only administrators can delete classes");
         }
 
         if (classIds.empty()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "class.delete", "",
-                ErrorCode::InvalidArgument,
-                "Class ID list cannot be empty"
-            );
+            return batch.fail("", ErrorCode::InvalidArgument, "Class ID list cannot be empty");
         }
 
-        Status validation = detail::validateUniqueIds(
-            classIds, "classIds"
-        );
-
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "class.delete", "",
-                validation.code, validation.message
-            );
-        }
-
-        std::vector<AuditEvent> events;
+        Status validation = detail::validateUniqueIds(classIds, "classIds");
+        if (!validation.ok()) return batch.fail("", validation);
 
         // 先检查整个删除批次
         for (const Id& classId : classIds) {
-
-            std::vector<ClassInfo>::const_iterator it = std::find_if(
-                nextState.classes.begin(),
-                nextState.classes.end(),
-                [&classId](const ClassInfo& item) {
-                    return item.classId == classId;
-                }
-            );
+            const auto it = findById(nextState.classes, classId, &ClassInfo::classId);
 
             if (it == nextState.classes.end()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "class.delete", classId,
-                    ErrorCode::NotFound, "Class does not exist"
-                );
+                return batch.fail(classId, ErrorCode::NotFound, "Class does not exist");
             }
 
             ResourceScope scope;
             scope.classId = classId;
 
-            Status permission = access_.check(
-                token, Operation::ManageClasses, scope
-            );
+            Status permission = access_.check(token, Operation::ManageClasses, scope);
 
-            if (!permission.ok()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "class.delete", classId,
-                    permission.code, permission.message
-                );
-            }
+            if (!permission.ok()) return batch.fail(classId, permission);
 
             // 仍有学生的班级不能删除
             for (const Student& student : nextState.students) {
                 if (student.classId == classId) {
-                    return failureWithAudit(
-                        audit_, &principal, &snapshot.value,
-                        "class.delete", classId,
-                        ErrorCode::InUse,
-                        "Class still contains students"
-                    );
+                    return batch.fail(classId, ErrorCode::InUse, "Class still contains students");
                 }
             }
 
-            events.push_back(makeAuditEvent(
-                &principal, &snapshot.value,
-                "class.delete", classId,
-                "Deleted class", ErrorCode::Ok
-            ));
+            batch.record(classId, "Deleted class");
         }
 
         // 所有检查通过后再真正删除
-        nextState.classes.erase(
-            std::remove_if(
-                nextState.classes.begin(),
-                nextState.classes.end(),
-                [&classIds](const ClassInfo& item) {
-                    return std::find(
-                        classIds.begin(),
-                        classIds.end(),
-                        item.classId
-                    ) != classIds.end();
-                }
-            ),
-            nextState.classes.end()
-        );
+        const std::set<Id> removed(classIds.begin(), classIds.end());
+        eraseByIds(nextState.classes, removed, &ClassInfo::classId);
 
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "class.delete", "", committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit("");
     }
 
-
     // ==================== 课程管理 ====================
-
 
     // 管理员可查全部课程，其他角色的课程列表受班级范围限制。
 
@@ -1417,33 +955,13 @@ Status deleteStudents(
         const SessionToken& token,
         const Id& classId
     ) override {
-
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return resultFailureWithAudit<std::vector<Course> >(
-                audit_, NULL, NULL, "course.list", classId,
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState state = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return resultFailureWithAudit<std::vector<Course> >(
-                audit_, NULL, &state, "course.list", classId,
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
+        DatabaseState state;
+        Principal principal;
+        const Status ready = loadContext(token, "course.list", classId, state, principal);
+        if (!ready.ok()) return Result<std::vector<Course> >::failure(ready.code, ready.message);
 
         // 管理员传入空班级编号时，返回全部课程
         if (classId.empty()) {
-
             if (principal.role != Role::Admin) {
                 return resultFailureWithAudit<std::vector<Course> >(
                     audit_, &principal, &state, "course.list", classId,
@@ -1455,9 +973,7 @@ Status deleteStudents(
             ResourceScope scope;
             scope.classId = "";
 
-            Status permission = access_.check(
-                token, Operation::ReadCourses, scope
-            );
+            Status permission = access_.check(token, Operation::ReadCourses, scope);
 
             if (!permission.ok()) {
                 return resultFailureWithAudit<std::vector<Course> >(
@@ -1479,9 +995,7 @@ Status deleteStudents(
             return Result<std::vector<Course> >::success(state.courses);
         }
 
-
         Status validation = detail::validateId(classId, "classId");
-
         if (!validation.ok()) {
             return resultFailureWithAudit<std::vector<Course> >(
                 audit_, &principal, &state, "course.list", classId,
@@ -1489,14 +1003,7 @@ Status deleteStudents(
             );
         }
 
-        std::vector<ClassInfo>::const_iterator classIt =
-            std::find_if(
-                state.classes.begin(),
-                state.classes.end(),
-                [&classId](const ClassInfo& item) {
-                    return item.classId == classId;
-                }
-            );
+        const auto classIt = findById(state.classes, classId, &ClassInfo::classId);
 
         if (classIt == state.classes.end()) {
             return resultFailureWithAudit<std::vector<Course> >(
@@ -1535,10 +1042,7 @@ Status deleteStudents(
         ResourceScope scope;
         scope.classId = classId;
 
-        Status permission = access_.check(
-            token, Operation::ReadCourses, scope
-        );
-
+        Status permission = access_.check(token, Operation::ReadCourses, scope);
         if (!permission.ok()) {
             return resultFailureWithAudit<std::vector<Course> >(
                 audit_, &principal, &state, "course.list", classId,
@@ -1550,15 +1054,7 @@ Status deleteStudents(
 
         // 按照 classInfo.courseIds 的顺序返回课程
         for (const Id& courseId : classIt->courseIds) {
-
-            std::vector<Course>::const_iterator courseIt =
-                std::find_if(
-                    state.courses.begin(),
-                    state.courses.end(),
-                    [&courseId](const Course& course) {
-                        return course.courseId == courseId;
-                    }
-                );
+            const auto courseIt = findById(state.courses, courseId, &Course::courseId);
 
             if (courseIt == state.courses.end()) {
                 return resultFailureWithAudit<std::vector<Course> >(
@@ -1585,319 +1081,114 @@ Status deleteStudents(
         return Result<std::vector<Course> >::success(result);
     }
 
-
     // 新增或修改课程
     Status saveCourse(
         const SessionToken& token,
         const Course& course,
         WriteMode mode
     ) override {
-
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return failureWithAudit(
-                audit_, NULL, NULL, "course.save", course.courseId,
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState nextState = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return failureWithAudit(
-                audit_, NULL, &nextState, "course.save", course.courseId,
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "course.save", course.courseId, nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "course.save");
 
         // 只有管理员可以维护课程资料
-        if (principal.role != Role::Admin) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "course.save", course.courseId,
-                ErrorCode::PermissionDenied,
-                "Only administrators can manage courses"
-            );
-        }
-
-        Status permission = access_.check(
-            token, Operation::ManageCourses, ResourceScope()
+        const Status permission = checkAdminOperation(
+            token, principal, Operation::ManageCourses, "Only administrators can manage courses"
         );
+        if (!permission.ok()) return batch.fail(course.courseId, permission);
 
-        if (!permission.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "course.save", course.courseId,
-                permission.code, permission.message
-            );
-        }
-
-        Status validation = detail::validateId(
-            course.courseId, "courseId"
-        );
-
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "course.save", course.courseId,
-                validation.code, validation.message
-            );
-        }
+        Status validation = detail::validateId(course.courseId, "courseId");
+        if (!validation.ok()) return batch.fail(course.courseId, validation);
 
         if (course.name.empty()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "course.save", course.courseId,
-                ErrorCode::InvalidArgument,
-                "Course name cannot be empty"
-            );
+            return batch.fail(course.courseId, ErrorCode::InvalidArgument,
+                "Course name cannot be empty");
         }
 
         // 学分必须是有限正数
         if (!std::isfinite(course.credits) ||
             course.credits <= 0.0) {
-
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "course.save", course.courseId,
-                ErrorCode::InvalidArgument,
-                "Course credits must be a finite positive number"
-            );
+            return batch.fail(course.courseId, ErrorCode::InvalidArgument,
+                "Course credits must be a finite positive number");
         }
 
-        std::vector<Course>::iterator it = std::find_if(
-            nextState.courses.begin(),
-            nextState.courses.end(),
-            [&course](const Course& item) {
-                return item.courseId == course.courseId;
-            }
-        );
+        const auto it = findById(nextState.courses, course.courseId, &Course::courseId);
 
-        if (mode == WriteMode::CreateOnly &&
-            it != nextState.courses.end()) {
-
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "course.save", course.courseId,
-                ErrorCode::AlreadyExists,
-                "Course already exists"
-            );
-        }
-
-        if (mode == WriteMode::UpdateOnly &&
-            it == nextState.courses.end()) {
-
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "course.save", course.courseId,
-                ErrorCode::NotFound,
-                "Course does not exist"
-            );
-        }
+        const Status allowed = checkWriteMode(mode, it != nextState.courses.end(), "Course");
+        if (!allowed.ok()) return batch.fail(course.courseId, allowed);
 
         if (mode == WriteMode::CreateOnly) {
             nextState.courses.push_back(course);
-        }
-        else {
+        } else {
             *it = course;
         }
 
         validation = detail::validateDatabaseState(nextState);
+        if (!validation.ok()) return batch.fail(course.courseId, validation);
 
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "course.save", course.courseId,
-                validation.code, validation.message
-            );
-        }
+        batch.record(course.courseId, "Saved course information");
 
-        std::vector<AuditEvent> events;
-
-        events.push_back(makeAuditEvent(
-            &principal, &snapshot.value,
-            "course.save", course.courseId,
-            "Saved course information", ErrorCode::Ok
-        ));
-
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "course.save", course.courseId,
-                committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit(course.courseId);
     }
-
 
     // 删除课程：被班级或成绩引用时禁止删除
     Status deleteCourses(
         const SessionToken& token,
         const std::vector<Id>& courseIds
     ) override {
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "course.delete", "", nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "course.delete");
 
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return failureWithAudit(
-                audit_, NULL, NULL, "course.delete", "",
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState nextState = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return failureWithAudit(
-                audit_, NULL, &nextState, "course.delete", "",
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
-
-        if (principal.role != Role::Admin) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "course.delete", "",
-                ErrorCode::PermissionDenied,
-                "Only administrators can delete courses"
-            );
-        }
-
-        Status permission = access_.check(
-            token, Operation::ManageCourses, ResourceScope()
+        const Status permission = checkAdminOperation(
+            token, principal, Operation::ManageCourses, "Only administrators can delete courses"
         );
-
-        if (!permission.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "course.delete", "",
-                permission.code, permission.message
-            );
-        }
+        if (!permission.ok()) return batch.fail("", permission);
 
         if (courseIds.empty()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "course.delete", "",
-                ErrorCode::InvalidArgument,
-                "Course ID list cannot be empty"
-            );
+            return batch.fail("", ErrorCode::InvalidArgument, "Course ID list cannot be empty");
         }
 
-        Status validation = detail::validateUniqueIds(
-            courseIds, "courseIds"
-        );
-
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "course.delete", "",
-                validation.code, validation.message
-            );
-        }
-
-        std::vector<AuditEvent> events;
+        Status validation = detail::validateUniqueIds(courseIds, "courseIds");
+        if (!validation.ok()) return batch.fail("", validation);
 
         // 先检查整个删除批次
         for (const Id& courseId : courseIds) {
-
-            std::vector<Course>::const_iterator it = std::find_if(
-                nextState.courses.begin(),
-                nextState.courses.end(),
-                [&courseId](const Course& item) {
-                    return item.courseId == courseId;
-                }
-            );
+            const auto it = findById(nextState.courses, courseId, &Course::courseId);
 
             if (it == nextState.courses.end()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "course.delete", courseId,
-                    ErrorCode::NotFound, "Course does not exist"
-                );
+                return batch.fail(courseId, ErrorCode::NotFound, "Course does not exist");
             }
 
             // 检查是否被班级的应修课程引用
             for (const ClassInfo& classInfo : nextState.classes) {
-                if (std::find(
-                    classInfo.courseIds.begin(),
-                    classInfo.courseIds.end(),
-                    courseId
-                ) != classInfo.courseIds.end()) {
-
-                    return failureWithAudit(
-                        audit_, &principal, &snapshot.value,
-                        "course.delete", courseId,
-                        ErrorCode::InUse,
-                        "Course is still assigned to a class"
-                    );
+                if (hasCourse(classInfo, courseId)) {
+                    return batch.fail(courseId, ErrorCode::InUse,
+                        "Course is still assigned to a class");
                 }
             }
 
             // 检查是否被成绩记录引用
             for (const GradeRecord& grade : nextState.grades) {
                 if (grade.courseId == courseId) {
-                    return failureWithAudit(
-                        audit_, &principal, &snapshot.value,
-                        "course.delete", courseId,
-                        ErrorCode::InUse,
-                        "Course is still referenced by grades"
-                    );
+                    return batch.fail(courseId, ErrorCode::InUse,
+                        "Course is still referenced by grades");
                 }
             }
 
-            events.push_back(makeAuditEvent(
-                &principal, &snapshot.value,
-                "course.delete", courseId,
-                "Deleted course", ErrorCode::Ok
-            ));
+            batch.record(courseId, "Deleted course");
         }
 
         // 全部检查通过后统一删除
-        nextState.courses.erase(
-            std::remove_if(
-                nextState.courses.begin(),
-                nextState.courses.end(),
-                [&courseIds](const Course& course) {
-                    return std::find(
-                        courseIds.begin(),
-                        courseIds.end(),
-                        course.courseId
-                    ) != courseIds.end();
-                }
-            ),
-            nextState.courses.end()
-        );
+        const std::set<Id> removed(courseIds.begin(), courseIds.end());
+        eraseByIds(nextState.courses, removed, &Course::courseId);
 
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "course.delete", "",
-                committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit("");
     }
-
-
 
     // ==================== 教师管理 ====================
 
@@ -1905,33 +1196,12 @@ Status deleteStudents(
     Result<std::vector<Teacher> > listTeachers(
         const SessionToken& token
     ) override {
+        DatabaseState state;
+        Principal principal;
+        const Status ready = loadContext(token, "teacher.list", "", state, principal);
+        if (!ready.ok()) return Result<std::vector<Teacher> >::failure(ready.code, ready.message);
 
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return resultFailureWithAudit<std::vector<Teacher> >(
-                audit_, NULL, NULL, "teacher.list", "",
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState state = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return resultFailureWithAudit<std::vector<Teacher> >(
-                audit_, NULL, &state, "teacher.list", "",
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
-
-        Status permission = access_.check(
-            token, Operation::ReadTeachers, ResourceScope()
-        );
+        Status permission = access_.check(token, Operation::ReadTeachers, ResourceScope());
         if (!permission.ok()) {
             return resultFailureWithAudit<std::vector<Teacher> >(
                 audit_, &principal, &state, "teacher.list", "",
@@ -1961,12 +1231,7 @@ Status deleteStudents(
                 );
             }
 
-            auto classIt = std::find_if(
-                state.classes.begin(), state.classes.end(),
-                [&scope](const ClassInfo& item) {
-                    return item.classId == scope.classId;
-                }
-            );
+            const auto classIt = findById(state.classes, scope.classId, &ClassInfo::classId);
             if (classIt != state.classes.end()) {
                 teacherId = classIt->teacherId;
             }
@@ -1994,104 +1259,35 @@ Status deleteStudents(
         return Result<std::vector<Teacher> >::success(result);
     }
 
-
     // 新增或修改教师
     Status saveTeacher(
         const SessionToken& token,
         const Teacher& teacher,
         WriteMode mode
     ) override {
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "teacher.save", teacher.teacherId, nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "teacher.save");
 
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return failureWithAudit(
-                audit_, NULL, NULL, "teacher.save",
-                teacher.teacherId,
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState nextState = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return failureWithAudit(
-                audit_, NULL, &nextState, "teacher.save",
-                teacher.teacherId,
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
-
-        if (principal.role != Role::Admin) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.save",
-                teacher.teacherId, ErrorCode::PermissionDenied,
-                "Only administrators can manage teachers"
-            );
-        }
-
-        Status permission = access_.check(
-            token, Operation::ManageTeachers, ResourceScope()
+        const Status permission = checkAdminOperation(
+            token, principal, Operation::ManageTeachers, "Only administrators can manage teachers"
         );
+        if (!permission.ok()) return batch.fail(teacher.teacherId, permission);
 
-        if (!permission.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.save",
-                teacher.teacherId, permission.code, permission.message
-            );
-        }
-
-        Status validation = detail::validateId(
-            teacher.teacherId, "teacherId"
-        );
-
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.save",
-                teacher.teacherId, validation.code, validation.message
-            );
-        }
+        Status validation = detail::validateId(teacher.teacherId, "teacherId");
+        if (!validation.ok()) return batch.fail(teacher.teacherId, validation);
 
         if (teacher.name.empty()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.save",
-                teacher.teacherId, ErrorCode::InvalidArgument,
-                "Teacher name cannot be empty"
-            );
+            return batch.fail(teacher.teacherId, ErrorCode::InvalidArgument,
+                "Teacher name cannot be empty");
         }
 
-        std::vector<Teacher>::iterator it = std::find_if(
-            nextState.teachers.begin(),
-            nextState.teachers.end(),
-            [&teacher](const Teacher& item) {
-                return item.teacherId == teacher.teacherId;
-            }
-        );
+        const auto it = findById(nextState.teachers, teacher.teacherId, &Teacher::teacherId);
 
-        if (mode == WriteMode::CreateOnly &&
-            it != nextState.teachers.end()) {
-
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.save",
-                teacher.teacherId, ErrorCode::AlreadyExists,
-                "Teacher already exists"
-            );
-        }
-
-        if (mode == WriteMode::UpdateOnly &&
-            it == nextState.teachers.end()) {
-
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.save",
-                teacher.teacherId, ErrorCode::NotFound,
-                "Teacher does not exist"
-            );
-        }
+        const Status allowed = checkWriteMode(mode, it != nextState.teachers.end(), "Teacher");
+        if (!allowed.ok()) return batch.fail(teacher.teacherId, allowed);
 
         if (mode == WriteMode::CreateOnly) {
             nextState.teachers.push_back(teacher);
@@ -2100,189 +1296,71 @@ Status deleteStudents(
         }
 
         validation = detail::validateDatabaseState(nextState);
+        if (!validation.ok()) return batch.fail(teacher.teacherId, validation);
 
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value, "teacher.save",
-                teacher.teacherId, validation.code, validation.message
-            );
-        }
+        batch.record(teacher.teacherId, "Saved teacher information");
 
-        std::vector<AuditEvent> events;
-
-        events.push_back(makeAuditEvent(
-            &principal, &snapshot.value,
-            "teacher.save", teacher.teacherId,
-            "Saved teacher information", ErrorCode::Ok
-        ));
-
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value, "teacher.save",
-                teacher.teacherId, committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit(teacher.teacherId);
     }
-
 
     // 删除教师：被班级或账号引用时禁止删除
     Status deleteTeachers(
         const SessionToken& token,
         const std::vector<Id>& teacherIds
     ) override {
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "teacher.delete", "", nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "teacher.delete");
 
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return failureWithAudit(
-                audit_, NULL, NULL, "teacher.delete", "",
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState nextState = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return failureWithAudit(
-                audit_, NULL, &nextState, "teacher.delete", "",
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
-
-        if (principal.role != Role::Admin) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.delete", "",
-                ErrorCode::PermissionDenied,
-                "Only administrators can delete teachers"
-            );
-        }
-
-        Status permission = access_.check(
-            token, Operation::ManageTeachers, ResourceScope()
+        const Status permission = checkAdminOperation(
+            token, principal, Operation::ManageTeachers, "Only administrators can delete teachers"
         );
-
-        if (!permission.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.delete", "",
-                permission.code, permission.message
-            );
-        }
+        if (!permission.ok()) return batch.fail("", permission);
 
         if (teacherIds.empty()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.delete", "",
-                ErrorCode::InvalidArgument,
-                "Teacher ID list cannot be empty"
-            );
+            return batch.fail("", ErrorCode::InvalidArgument, "Teacher ID list cannot be empty");
         }
 
-        Status validation = detail::validateUniqueIds(
-            teacherIds, "teacherIds"
-        );
-
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState, "teacher.delete", "",
-                validation.code, validation.message
-            );
-        }
-
-        std::vector<AuditEvent> events;
+        Status validation = detail::validateUniqueIds(teacherIds, "teacherIds");
+        if (!validation.ok()) return batch.fail("", validation);
 
         // 先检查整个删除批次
         for (const Id& teacherId : teacherIds) {
-
-            std::vector<Teacher>::const_iterator it = std::find_if(
-                nextState.teachers.begin(),
-                nextState.teachers.end(),
-                [&teacherId](const Teacher& item) {
-                    return item.teacherId == teacherId;
-                }
-            );
+            const auto it = findById(nextState.teachers, teacherId, &Teacher::teacherId);
 
             if (it == nextState.teachers.end()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "teacher.delete", teacherId,
-                    ErrorCode::NotFound, "Teacher does not exist"
-                );
+                return batch.fail(teacherId, ErrorCode::NotFound, "Teacher does not exist");
             }
 
             // 班级仍由该教师负责时不能删除
             for (const ClassInfo& classInfo : nextState.classes) {
                 if (classInfo.teacherId == teacherId) {
-                    return failureWithAudit(
-                        audit_, &principal, &snapshot.value,
-                        "teacher.delete", teacherId,
-                        ErrorCode::InUse,
-                        "Teacher is still assigned to a class"
-                    );
+                    return batch.fail(teacherId, ErrorCode::InUse,
+                        "Teacher is still assigned to a class");
                 }
             }
 
             // 教师账号必须先由 A 删除
             for (const AccountRecord& account : nextState.accounts) {
                 if (account.info.teacherId == teacherId) {
-                    return failureWithAudit(
-                        audit_, &principal, &snapshot.value,
-                        "teacher.delete", teacherId,
-                        ErrorCode::InUse,
-                        "Delete the linked teacher account first"
-                    );
+                    return batch.fail(teacherId, ErrorCode::InUse,
+                        "Delete the linked teacher account first");
                 }
             }
 
-            events.push_back(makeAuditEvent(
-                &principal, &snapshot.value,
-                "teacher.delete", teacherId,
-                "Deleted teacher", ErrorCode::Ok
-            ));
+            batch.record(teacherId, "Deleted teacher");
         }
 
         // 全部检查通过后统一删除
-        nextState.teachers.erase(
-            std::remove_if(
-                nextState.teachers.begin(),
-                nextState.teachers.end(),
-                [&teacherIds](const Teacher& teacher) {
-                    return std::find(
-                        teacherIds.begin(),
-                        teacherIds.end(),
-                        teacher.teacherId
-                    ) != teacherIds.end();
-                }
-            ),
-            nextState.teachers.end()
-        );
+        const std::set<Id> removed(teacherIds.begin(), teacherIds.end());
+        eraseByIds(nextState.teachers, removed, &Teacher::teacherId);
 
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "teacher.delete", "",
-                committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit("");
     }
 
     // ==================== 成绩管理 ====================
-
 
     // 学号和课程编号共同标识一条成绩，查询、更新和删除都沿用这组标识。
 
@@ -2291,32 +1369,12 @@ Status deleteStudents(
         const SessionToken& token,
         const Id& studentId
     ) override {
-
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return resultFailureWithAudit<std::vector<GradeRecord> >(
-                audit_, NULL, NULL, "grade.list", studentId,
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState state = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return resultFailureWithAudit<std::vector<GradeRecord> >(
-                audit_, NULL, &state, "grade.list", studentId,
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
+        DatabaseState state;
+        Principal principal;
+        const Status ready = loadContext(token, "grade.list", studentId, state, principal);
+        if (!ready.ok()) return Result<std::vector<GradeRecord> >::failure(ready.code, ready.message);
 
         Status validation = detail::validateId(studentId, "studentId");
-
         if (!validation.ok()) {
             return resultFailureWithAudit<std::vector<GradeRecord> >(
                 audit_, &principal, &state, "grade.list", studentId,
@@ -2348,10 +1406,7 @@ Status deleteStudents(
         scope.studentId = studentId;
         scope.classId = studentIt->classId;
 
-        Status permission = access_.check(
-            token, Operation::ReadGrades, scope
-        );
-
+        Status permission = access_.check(token, Operation::ReadGrades, scope);
         if (!permission.ok()) {
             return resultFailureWithAudit<std::vector<GradeRecord> >(
                 audit_, &principal, &state, "grade.list", studentId,
@@ -2380,86 +1435,35 @@ Status deleteStudents(
         return Result<std::vector<GradeRecord> >::success(result);
     }
 
-
     // 批量录入和改分共用此入口。输入以分为单位，写入前统一转换成整数。
     Status upsertGrades(
         const SessionToken& token,
         const std::vector<GradeInput>& grades
     ) override {
-
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return failureWithAudit(
-                audit_, NULL, NULL, "grade.upsert", "",
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState nextState = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return failureWithAudit(
-                audit_, NULL, &nextState, "grade.upsert", "",
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "grade.upsert", "", nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "grade.upsert");
 
         // 学生不能录入或修改成绩
         if (principal.role != Role::Admin &&
             principal.role != Role::Teacher) {
-
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "grade.upsert", "",
-                ErrorCode::PermissionDenied,
-                "Students cannot modify grades"
-            );
+            return batch.fail("", ErrorCode::PermissionDenied, "Students cannot modify grades");
         }
 
         if (grades.empty()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "grade.upsert", "",
-                ErrorCode::InvalidArgument,
-                "Grade list cannot be empty"
-            );
+            return batch.fail("", ErrorCode::InvalidArgument, "Grade list cannot be empty");
         }
 
         std::set<std::pair<Id, Id> > batchKeys;
-        std::vector<AuditEvent> events;
 
         // 先检查每一条成绩
         for (const GradeInput& input : grades) {
-
-            Status validation = detail::validateId(
-                input.studentId, "studentId"
-            );
-
-            if (!validation.ok()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.studentId,
-                    validation.code, validation.message
-                );
-            }
-
-            validation = detail::validateId(
-                input.courseId, "courseId"
-            );
-
-            if (!validation.ok()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.courseId,
-                    validation.code, validation.message
-                );
-            }
+            const Status studentIdCheck = detail::validateId(input.studentId, "studentId");
+            if (!studentIdCheck.ok()) return batch.fail(input.studentId, studentIdCheck);
+            const Status courseIdCheck = detail::validateId(input.courseId, "courseId");
+            if (!courseIdCheck.ok()) return batch.fail(input.courseId, courseIdCheck);
 
             // 同批次的学生与课程组合必须唯一，避免前一项被后一项悄悄覆盖。
             std::pair<Id, Id> key(
@@ -2467,269 +1471,78 @@ Status deleteStudents(
             );
 
             if (!batchKeys.insert(key).second) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.studentId,
-                    ErrorCode::InvalidArgument,
-                    "Duplicate student-course key in batch"
-                );
+                return batch.fail(input.studentId, ErrorCode::InvalidArgument,
+                    "Duplicate student-course key in batch");
             }
 
-            // 查找学生
-            std::vector<Student>::const_iterator studentIt =
-                findStudent(nextState, input.studentId);
-
-            if (studentIt == nextState.students.end()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.studentId,
-                    ErrorCode::NotFound,
-                    "Student does not exist"
-                );
-            }
-
-            // 查找课程
-            std::vector<Course>::const_iterator courseIt =
-                std::find_if(
-                    nextState.courses.begin(),
-                    nextState.courses.end(),
-                    [&input](const Course& course) {
-                        return course.courseId == input.courseId;
-                    }
-                );
-
-            if (courseIt == nextState.courses.end()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.courseId,
-                    ErrorCode::NotFound,
-                    "Course does not exist"
-                );
-            }
-
-            // 成绩课程必须属于学生所在班级
-            std::vector<ClassInfo>::const_iterator classIt =
-                std::find_if(
-                    nextState.classes.begin(),
-                    nextState.classes.end(),
-                    [&studentIt](const ClassInfo& item) {
-                        return item.classId == studentIt->classId;
-                    }
-                );
-
-            if (classIt == nextState.classes.end() ||
-                std::find(
-                    classIt->courseIds.begin(),
-                    classIt->courseIds.end(),
-                    input.courseId
-                ) == classIt->courseIds.end()) {
-
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.courseId,
-                    ErrorCode::InvalidArgument,
-                    "Course is not assigned to student's class"
-                );
-            }
-
-            // 以档案中的班级核对教师权限，不能仅凭请求中的学号决定是否允许改分。
-            if (!canAccessStudent(principal, *studentIt, nextState)) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.studentId,
-                    ErrorCode::PermissionDenied,
-                    "Cannot modify grades of another class"
-                );
-            }
-            // 把查到的班级和学号一起交给权限服务，核实本次操作的实际范围。
-            ResourceScope scope;
-            scope.studentId = input.studentId;
-            scope.classId = studentIt->classId;
-
-            Status permission = access_.check(
-                token, Operation::WriteGrades, scope
+            Id target;
+            const Status permission = checkGradeTarget(
+                token, principal, nextState, input.studentId, input.courseId,
+                Operation::WriteGrades, target
             );
-
-            if (!permission.ok()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.studentId,
-                    permission.code, permission.message
-                );
-            }
+            if (!permission.ok()) return batch.fail(target, permission);
 
             // 转换为百分之一分的整数
             int scoreHundredths = 0;
 
             if (!convertScore(input.score, scoreHundredths)) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.studentId,
-                    ErrorCode::InvalidArgument,
+                return batch.fail(input.studentId, ErrorCode::InvalidArgument,
                     "Score must be finite, between 0 and 100, "
-                    "and have at most two decimal places"
-                );
+                    "and have at most two decimal places");
             }
 
-            // 按学号与课程编号同时匹配，查找本次操作要修改的记录。
-            std::vector<GradeRecord>::iterator gradeIt =
-                std::find_if(
-                    nextState.grades.begin(),
-                    nextState.grades.end(),
-                    [&input](const GradeRecord& grade) {
-                        return grade.studentId == input.studentId &&
-                               grade.courseId == input.courseId;
-                    }
-                );
+            const auto change = writeGrade(
+                nextState, input.studentId, input.courseId, scoreHundredths, principal.accountId
+            );
+            if (!change.ok()) return batch.fail(input.studentId, change.status);
 
-            GradeRecord record;
-            record.studentId = input.studentId;
-            record.courseId = input.courseId;
-            record.scoreHundredths = scoreHundredths;
-            record.updatedAt = currentTimestampPlus0800();
-            record.updatedBy = principal.accountId;
-
-            if (record.updatedAt.empty()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.upsert", input.studentId,
-                    ErrorCode::IoError,
-                    "Cannot generate grade update timestamp"
-                );
-            }
-            // 未找到时新增，找到时整体替换，更新人和更新时间一起写入。
-            if (gradeIt == nextState.grades.end()) {
-                nextState.grades.push_back(record);
-            }
-            else {
-                *gradeIt = record;
-            }
-
-            events.push_back(makeAuditEvent(
-                &principal, &snapshot.value,
-                "grade.upsert",
-                input.studentId + "/" + input.courseId,
-                "Created or updated grade",
-                ErrorCode::Ok
-            ));
+            batch.record(input.studentId + "/" + input.courseId, "Created or updated grade");
         }
 
         // 最后检查完整数据状态
         Status validation = detail::validateDatabaseState(nextState);
-
-        if (!validation.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "grade.upsert", "",
-                validation.code, validation.message
-            );
-        }
+        if (!validation.ok()) return batch.fail("", validation);
 
         // 所有项目都通过校验后再提交一次，任一项失败均保留原成绩。
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "grade.upsert", "",
-                committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit("");
     }
-
 
     // 删除成绩：只有管理员可以删除
     Status deleteGrades(
         const SessionToken& token,
         const std::vector<GradeKey>& keys
     ) override {
-
-        Result<DatabaseState> snapshot = store_.snapshot();
-
-        if (!snapshot.ok()) {
-            return failureWithAudit(
-                audit_, NULL, NULL, "grade.delete", "",
-                snapshot.status.code, snapshot.status.message
-            );
-        }
-
-        DatabaseState nextState = snapshot.value;
-
-        Result<Principal> principalResult = access_.principal(token);
-
-        if (!principalResult.ok()) {
-            return failureWithAudit(
-                audit_, NULL, &nextState, "grade.delete", "",
-                principalResult.status.code,
-                principalResult.status.message
-            );
-        }
-
-        Principal principal = principalResult.value;
+        DatabaseState nextState;
+        Principal principal;
+        const Status ready = loadContext(token, "grade.delete", "", nextState, principal);
+        if (!ready.ok()) return ready;
+        AcademicBatch batch(store_, audit_, principal, nextState, "grade.delete");
 
         if (principal.role != Role::Admin) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "grade.delete", "",
-                ErrorCode::PermissionDenied,
-                "Only administrators can delete grades"
-            );
+            return batch.fail("", ErrorCode::PermissionDenied,
+                "Only administrators can delete grades");
         }
 
         if (keys.empty()) {
-            return failureWithAudit(
-                audit_, &principal, &nextState,
-                "grade.delete", "",
-                ErrorCode::InvalidArgument,
-                "Grade key list cannot be empty"
-            );
+            return batch.fail("", ErrorCode::InvalidArgument, "Grade key list cannot be empty");
         }
 
         std::set<std::pair<Id, Id> > uniqueKeys;
-        std::vector<AuditEvent> events;
 
         // 先验证整个删除批次
         for (const GradeKey& key : keys) {
-
-            Status validation = detail::validateId(
-                key.studentId, "studentId"
-            );
-
-            if (!validation.ok()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.delete", key.studentId,
-                    validation.code, validation.message
-                );
-            }
-
-            validation = detail::validateId(
-                key.courseId, "courseId"
-            );
-
-            if (!validation.ok()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.delete", key.courseId,
-                    validation.code, validation.message
-                );
-            }
+            const Status studentIdCheck = detail::validateId(key.studentId, "studentId");
+            if (!studentIdCheck.ok()) return batch.fail(key.studentId, studentIdCheck);
+            const Status courseIdCheck = detail::validateId(key.courseId, "courseId");
+            if (!courseIdCheck.ok()) return batch.fail(key.courseId, courseIdCheck);
 
             std::pair<Id, Id> pairKey(
                 key.studentId, key.courseId
             );
 
             if (!uniqueKeys.insert(pairKey).second) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.delete", key.studentId,
-                    ErrorCode::InvalidArgument,
-                    "Duplicate grade key in deletion batch"
-                );
+                return batch.fail(key.studentId, ErrorCode::InvalidArgument,
+                    "Duplicate grade key in deletion batch");
             }
 
             // 检查学生是否存在
@@ -2737,90 +1550,35 @@ Status deleteStudents(
                 findStudent(nextState, key.studentId);
 
             if (studentIt == nextState.students.end()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.delete", key.studentId,
-                    ErrorCode::NotFound,
-                    "Student does not exist"
-                );
+                return batch.fail(key.studentId, ErrorCode::NotFound, "Student does not exist");
             }
 
             ResourceScope scope;
             scope.studentId = key.studentId;
             scope.classId = studentIt->classId;
 
-            Status permission = access_.check(
-                token, Operation::DeleteGrades, scope
-            );
+            Status permission = access_.check(token, Operation::DeleteGrades, scope);
 
-            if (!permission.ok()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.delete", key.studentId,
-                    permission.code, permission.message
-                );
-            }
+            if (!permission.ok()) return batch.fail(key.studentId, permission);
 
             // 必须存在对应成绩
-            std::vector<GradeRecord>::const_iterator gradeIt =
-                std::find_if(
-                    nextState.grades.begin(),
-                    nextState.grades.end(),
-                    [&key](const GradeRecord& grade) {
-                        return grade.studentId == key.studentId &&
-                               grade.courseId == key.courseId;
-                    }
-                );
+            auto gradeIt = findGrade(nextState.grades, key.studentId, key.courseId);
             // 批量删除时，若某条记录不存在，之前对副本的修改也一并放弃。
             if (gradeIt == nextState.grades.end()) {
-                return failureWithAudit(
-                    audit_, &principal, &snapshot.value,
-                    "grade.delete", key.studentId,
-                    ErrorCode::NotFound,
-                    "Grade record does not exist"
-                );
+                return batch.fail(key.studentId, ErrorCode::NotFound, "Grade record does not exist");
             }
 
-            events.push_back(makeAuditEvent(
-                &principal, &snapshot.value,
-                "grade.delete",
-                key.studentId + "/" + key.courseId,
-                "Deleted grade record",
-                ErrorCode::Ok
-            ));
+            batch.record(key.studentId + "/" + key.courseId, "Deleted grade record");
         }
 
         // 所有检查通过后统一删除
-        nextState.grades.erase(
-            std::remove_if(
-                nextState.grades.begin(),
-                nextState.grades.end(),
-                [&uniqueKeys](const GradeRecord& grade) {
-                    return uniqueKeys.find(
-                        std::make_pair(
-                            grade.studentId, grade.courseId
-                        )
-                    ) != uniqueKeys.end();
-                }
-            ),
-            nextState.grades.end()
-        );
+        auto& grades = nextState.grades;
+        grades.erase(std::remove_if(grades.begin(), grades.end(), [&](const GradeRecord& grade) {
+            return uniqueKeys.count({grade.studentId, grade.courseId}) != 0;
+        }), grades.end());
 
-        Status committed = store_.commit(
-            snapshot.value.revision, nextState, events
-        );
-
-        if (!committed.ok()) {
-            return failureWithAudit(
-                audit_, &principal, &snapshot.value,
-                "grade.delete", "",
-                committed.code, committed.message
-            );
-        }
-
-        return Status::success();
+        return batch.commit("");
     }
-
 
         // TXT 成绩批量导入
     Result<ImportResult> importGrades(
@@ -2828,7 +1586,6 @@ Status deleteStudents(
         const std::string& inputPath,
         ImportMode mode
     ) override {
-
         Result<DatabaseState> snapshot = store_.snapshot();
 
         if (!snapshot.ok()) {
@@ -2879,7 +1636,6 @@ Status deleteStudents(
             const std::string& message,
             const std::string& target
         ) -> Result<ImportResult> {
-
             Result<ImportResult> result;
 
             result.status = failureWithAudit(
@@ -2897,9 +1653,7 @@ Status deleteStudents(
             return result;
         };
 
-        Status permission = access_.check(
-            token, Operation::ImportGrades, ResourceScope()
-        );
+        Status permission = access_.check(token, Operation::ImportGrades, ResourceScope());
         if (!permission.ok()) {
             return failImport(0, permission.code, permission.message, inputPath);
         }
@@ -2907,7 +1661,6 @@ Status deleteStudents(
         // 只有管理员和教师可以导入
         if (principal.role != Role::Admin &&
             principal.role != Role::Teacher) {
-
             return failImport(
                 0,
                 ErrorCode::PermissionDenied,
@@ -2927,7 +1680,6 @@ Status deleteStudents(
 
         if (mode != ImportMode::InsertOnly &&
             mode != ImportMode::Upsert) {
-
             return failImport(
                 0,
                 ErrorCode::InvalidArgument,
@@ -2956,7 +1708,6 @@ Status deleteStudents(
         std::string line;
 
         while (std::getline(input, line)) {
-
             // 读取换行后去掉行尾残留的回车符，兼容不同系统生成的文本。
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();
@@ -2988,7 +1739,6 @@ Status deleteStudents(
             lines[0].compare(
                 0, 3, "\xEF\xBB\xBF"
             ) == 0) {
-
             lines[0].erase(0, 3);
         }
 
@@ -3003,11 +1753,9 @@ Status deleteStudents(
             std::vector<std::string>& fields,
             std::string& error
         ) -> bool {
-
             std::string field;
 
             for (std::size_t i = 0; i < text.size(); ++i) {
-
                 char ch = text[i];
 
                 if (ch == '\t') {
@@ -3017,7 +1765,6 @@ Status deleteStudents(
                 }
 
                 if (ch == '\\') {
-
                     if (i + 1 >= text.size()) {
                         error = "Incomplete escape sequence";
                         return false;
@@ -3065,7 +1812,6 @@ Status deleteStudents(
             fields.size() != 2 ||
             fields[0] != "SGM_GRADES" ||
             fields[1] != "1") {
-
             return failImport(
                 1,
                 ErrorCode::FormatError,
@@ -3084,7 +1830,6 @@ Status deleteStudents(
             fields[0] != "student_id" ||
             fields[1] != "course_id" ||
             fields[2] != "score") {
-
             return failImport(
                 2,
                 ErrorCode::FormatError,
@@ -3119,7 +1864,6 @@ Status deleteStudents(
             const std::string& text,
             int& scoreHundredths
         ) -> bool {
-
             if (text.empty()) {
                 return false;
             }
@@ -3127,7 +1871,6 @@ Status deleteStudents(
             std::size_t dot = text.find('.');
 
             if (dot != std::string::npos) {
-
                 if (dot == 0 ||
                     dot + 1 >= text.size() ||
                     text.find('.', dot + 1) != std::string::npos) {
@@ -3148,7 +1891,6 @@ Status deleteStudents(
             int whole = 0;
 
             for (std::size_t i = 0; i < integerEnd; ++i) {
-
                 char ch = text[i];
 
                 if (ch < '0' || ch > '9') {
@@ -3168,13 +1910,11 @@ Status deleteStudents(
             int fraction = 0;
 
             if (dot != std::string::npos) {
-
                 std::size_t decimalCount =
                     text.size() - dot - 1;
 
                 for (std::size_t i = dot + 1;
                      i < text.size(); ++i) {
-
                     char ch = text[i];
 
                     if (ch < '0' || ch > '9') {
@@ -3200,7 +1940,6 @@ Status deleteStudents(
 
         // 第一步先检查文件头、列名和每行格式，暂不改动成绩。
         for (std::size_t i = 2; i < lines.size(); ++i) {
-
             std::size_t lineNumber = i + 1;
 
             if (lines[i].empty()) {
@@ -3234,9 +1973,7 @@ Status deleteStudents(
             }
 
             // 检查学号
-            Status validation = detail::validateId(
-                fields[0], "studentId"
-            );
+            Status validation = detail::validateId(fields[0], "studentId");
 
             if (!validation.ok()) {
                 return failImport(
@@ -3248,9 +1985,7 @@ Status deleteStudents(
             }
 
             // 检查课程编号
-            validation = detail::validateId(
-                fields[1], "courseId"
-            );
+            validation = detail::validateId(fields[1], "courseId");
 
             if (!validation.ok()) {
                 return failImport(
@@ -3296,116 +2031,19 @@ Status deleteStudents(
 
         // 第二步逐行核对学号、班级开课情况和操作人的权限。
         for (const ParsedGrade& grade : parsedGrades) {
-
-            std::vector<Student>::const_iterator studentIt =
-                findStudent(snapshot.value, grade.studentId);
-
-            if (studentIt == snapshot.value.students.end()) {
-                return failImport(
-                    grade.line,
-                    ErrorCode::NotFound,
-                    "Student does not exist",
-                    grade.studentId
-                );
-            }
-
-            std::vector<Course>::const_iterator courseIt =
-                std::find_if(
-                    snapshot.value.courses.begin(),
-                    snapshot.value.courses.end(),
-                    [&grade](const Course& course) {
-                        return course.courseId == grade.courseId;
-                    }
-                );
-
-            if (courseIt == snapshot.value.courses.end()) {
-                return failImport(
-                    grade.line,
-                    ErrorCode::NotFound,
-                    "Course does not exist",
-                    grade.courseId
-                );
-            }
-
-            std::vector<ClassInfo>::const_iterator classIt =
-                std::find_if(
-                    snapshot.value.classes.begin(),
-                    snapshot.value.classes.end(),
-                    [&studentIt](const ClassInfo& item) {
-                        return item.classId == studentIt->classId;
-                    }
-                );
-
-            if (classIt == snapshot.value.classes.end()) {
-                return failImport(
-                    grade.line,
-                    ErrorCode::NotFound,
-                    "Student class does not exist",
-                    studentIt->classId
-                );
-            }
-
-            if (std::find(
-                    classIt->courseIds.begin(),
-                    classIt->courseIds.end(),
-                    grade.courseId
-                ) == classIt->courseIds.end()) {
-
-                return failImport(
-                    grade.line,
-                    ErrorCode::InvalidArgument,
-                    "Course is not assigned to student's class",
-                    grade.studentId + "/" + grade.courseId
-                );
-            }
-
-            // 教师必须确实负责该学生所在班级
-            if (principal.role == Role::Teacher &&
-                !teacherOwnsClass(
-                    principal,
-                    studentIt->classId,
-                    snapshot.value
-                )) {
-
-                return failImport(
-                    grade.line,
-                    ErrorCode::PermissionDenied,
-                    "Teacher cannot import grades for another class",
-                    grade.studentId
-                );
-            }
-
-            ResourceScope scope;
-            scope.studentId = grade.studentId;
-            scope.classId = studentIt->classId;
-
-            Status permission = access_.check(
-                token, Operation::ImportGrades, scope
+            Id target;
+            const Status permission = checkGradeTarget(
+                token, principal, snapshot.value, grade.studentId, grade.courseId,
+                Operation::ImportGrades, target
             );
-
             if (!permission.ok()) {
-                return failImport(
-                    grade.line,
-                    permission.code,
-                    permission.message,
-                    grade.studentId
-                );
+                return failImport(grade.line, permission.code, permission.message, target);
             }
 
             // 仅新增模式遇到已有成绩即拒绝本批，允许更新时才可覆盖。
-            std::vector<GradeRecord>::const_iterator existing =
-                std::find_if(
-                    snapshot.value.grades.begin(),
-                    snapshot.value.grades.end(),
-                    [&grade](const GradeRecord& item) {
-                        return item.studentId == grade.studentId &&
-                               item.courseId == grade.courseId;
-                    }
-                );
-
             if (mode == ImportMode::InsertOnly &&
-                existing != snapshot.value.grades.end()) {
-
+                findGrade(snapshot.value.grades, grade.studentId, grade.courseId)
+                    != snapshot.value.grades.end()) {
                 return failImport(
                     grade.line,
                     ErrorCode::AlreadyExists,
@@ -3416,7 +2054,7 @@ Status deleteStudents(
         }
 
         // 第三步在副本中新增或更新成绩，分别统计两类操作的条数。
-        DatabaseState nextState = snapshot.value;
+        DatabaseState& nextState = snapshot.value;
 
         std::vector<AuditEvent> events;
 
@@ -3424,38 +2062,18 @@ Status deleteStudents(
         std::size_t updated = 0;
 
         for (const ParsedGrade& inputGrade : parsedGrades) {
-
-            std::vector<GradeRecord>::iterator gradeIt =
-                std::find_if(
-                    nextState.grades.begin(),
-                    nextState.grades.end(),
-                    [&inputGrade](const GradeRecord& item) {
-                        return item.studentId == inputGrade.studentId &&
-                               item.courseId == inputGrade.courseId;
-                    }
-                );
-
-            GradeRecord record;
-            record.studentId = inputGrade.studentId;
-            record.courseId = inputGrade.courseId;
-            record.scoreHundredths = inputGrade.scoreHundredths;
-            record.updatedAt = currentTimestampPlus0800();
-            record.updatedBy = principal.accountId;
-
-            if (record.updatedAt.empty()) {
+            const auto change = writeGrade(
+                nextState, inputGrade.studentId, inputGrade.courseId,
+                inputGrade.scoreHundredths, principal.accountId
+            );
+            if (!change.ok()) {
                 return failImport(
-                    inputGrade.line,
-                    ErrorCode::IoError,
-                    "Cannot generate grade update timestamp",
-                    inputGrade.studentId
+                    inputGrade.line, change.status.code, change.status.message, inputGrade.studentId
                 );
             }
-
-            if (gradeIt == nextState.grades.end()) {
-                nextState.grades.push_back(record);
+            if (change.value == GradeChange::Inserted) {
                 ++inserted;
             } else {
-                *gradeIt = record;
                 ++updated;
             }
 
@@ -3472,7 +2090,6 @@ Status deleteStudents(
         // 检查最终数据状态
         Status validation =
             detail::validateDatabaseState(nextState);
-
         if (!validation.ok()) {
             return failImport(
                 0,
@@ -3506,11 +2123,84 @@ Status deleteStudents(
         return Result<ImportResult>::success(importResult);
     }
 private:
+    // 先读取独立快照，再确认操作者。具体操作的权限仍由各业务入口核对。
+    Status loadContext(
+        const SessionToken& token, const std::string& action, const Id& target,
+        DatabaseState& state, Principal& principal
+    ) {
+        auto snapshot = store_.snapshot();
+        if (!snapshot.ok()) {
+            return failureWithAudit(
+                audit_, nullptr, nullptr, action, target,
+                snapshot.status.code, snapshot.status.message
+            );
+        }
+        auto actor = access_.principal(token);
+        if (!actor.ok()) {
+            return failureWithAudit(
+                audit_, nullptr, &snapshot.value, action, target,
+                actor.status.code, actor.status.message
+            );
+        }
+        state = std::move(snapshot.value);
+        principal = std::move(actor.value);
+        return Status::success();
+    }
+
+    // 档案维护先检查管理员身份，再由权限服务核对本次操作。
+    Status checkAdminOperation(
+        const SessionToken& token, const Principal& principal,
+        Operation operation, const std::string& denial
+    ) {
+        if (principal.role != Role::Admin) {
+            return Status::failure(ErrorCode::PermissionDenied, denial);
+        }
+        return access_.check(token, operation, ResourceScope());
+    }
+
+    // 两种录分入口共用学籍和开课规则。失败时保留各入口原有的审计对象和报错信息。
+    Status checkGradeTarget(
+        const SessionToken& token, const Principal& principal, const DatabaseState& state,
+        const Id& studentId, const Id& courseId, Operation operation, Id& target
+    ) {
+        const bool importing = operation == Operation::ImportGrades;
+        target = studentId;
+        const auto student = findStudent(state, studentId);
+        if (student == state.students.end()) {
+            return Status::failure(ErrorCode::NotFound, "Student does not exist");
+        }
+        const auto course = findById(state.courses, courseId, &Course::courseId);
+        if (course == state.courses.end()) {
+            target = courseId;
+            return Status::failure(ErrorCode::NotFound, "Course does not exist");
+        }
+
+        const auto group = findById(state.classes, student->classId, &ClassInfo::classId);
+        if (importing && group == state.classes.end()) {
+            target = student->classId;
+            return Status::failure(ErrorCode::NotFound, "Student class does not exist");
+        }
+        if (group == state.classes.end() || !hasCourse(*group, courseId)) {
+            target = importing ? studentId + "/" + courseId : courseId;
+            return Status::failure(
+                ErrorCode::InvalidArgument, "Course is not assigned to student's class"
+            );
+        }
+
+        if (!canAccessStudent(principal, *student, state)) {
+            return Status::failure(ErrorCode::PermissionDenied, importing
+                ? "Teacher cannot import grades for another class"
+                : "Cannot modify grades of another class");
+        }
+        ResourceScope scope;
+        scope.studentId = studentId;
+        scope.classId = student->classId;
+        return access_.check(token, operation, scope);
+    }
     IDataStore& store_;
     IAccessControl& access_;
     IAuditSink& audit_;
 };
-
 
 // 用工厂隐藏实现类，菜单和测试都通过教务接口调用业务方法。
 std::unique_ptr<IAcademicService> createAcademicService(
@@ -3523,7 +2213,6 @@ std::unique_ptr<IAcademicService> createAcademicService(
     );
 }
 
-
 // ==================== 学业管理控制台菜单 ====================
 
 Status runAcademicMenu(
@@ -3531,13 +2220,11 @@ Status runAcademicMenu(
     const SessionToken& token,
     const Principal& displayPrincipal
 ) {
-
     // 统一输入函数
     auto readLine = [](
         const std::string& prompt,
         std::string& value
     ) -> bool {
-
         std::cout << prompt;
         return static_cast<bool>(std::getline(std::cin, value));
     };
@@ -3547,7 +2234,6 @@ Status runAcademicMenu(
         const std::string& prompt,
         double& value
     ) -> bool {
-
         std::string input;
 
         while (readLine(prompt, input)) {
@@ -3579,7 +2265,6 @@ Status runAcademicMenu(
     auto showStatus = [](
         const Status& status
     ) {
-
         if (status.ok()) {
             std::cout << "操作成功！" << std::endl;
         } else {
@@ -3630,7 +2315,6 @@ Status runAcademicMenu(
     auto showStudents = [](
         const Result<std::vector<Student> >& result
     ) {
-
         if (!result.ok()) {
             std::cout << "查询失败："
                       << result.status.message << std::endl;
@@ -3659,7 +2343,6 @@ Status runAcademicMenu(
     auto showGrades = [](
         const Result<std::vector<GradeRecord> >& result
     ) {
-
         if (!result.ok()) {
             std::cout << "查询失败："
                       << result.status.message << std::endl;
@@ -3688,9 +2371,7 @@ Status runAcademicMenu(
     auto showImportResult = [](
         const Result<ImportResult>& result
     ) {
-
         if (!result.ok()) {
-
             std::cout << "导入失败："
                       << result.status.message << std::endl;
 
@@ -3715,13 +2396,11 @@ Status runAcademicMenu(
     auto parseCourseIds = [](
         const std::string& text
     ) -> std::vector<Id> {
-
         std::vector<Id> ids;
         std::istringstream stream(text);
         std::string id;
 
         while (std::getline(stream, id, ',')) {
-
             std::size_t first = id.find_first_not_of(" \t");
             std::size_t last = id.find_last_not_of(" \t");
 
@@ -3738,11 +2417,9 @@ Status runAcademicMenu(
     std::string choice;
 
     while (true) {
-
         std::cout << "\n========== 学业成绩管理系统 ==========\n";
 
         if (displayPrincipal.role == Role::Admin) {
-
             std::cout
                 << "当前身份：管理员\n"
                 << "1. 查询学生\n"
@@ -3765,7 +2442,6 @@ Status runAcademicMenu(
                 << "0. 退出菜单\n";
 
         } else if (displayPrincipal.role == Role::Teacher) {
-
             std::cout
                 << "当前身份：教师\n"
                 << "1. 查询本班学生\n"
@@ -3776,7 +2452,6 @@ Status runAcademicMenu(
                 << "0. 退出菜单\n";
 
         } else {
-
             std::cout
                 << "当前身份：学生\n"
                 << "1. 查看个人资料\n"
@@ -3796,9 +2471,7 @@ Status runAcademicMenu(
         // ==================== 管理员菜单 ====================
 
         if (displayPrincipal.role == Role::Admin) {
-
             if (choice == "1") {
-
                 StudentQuery query;
 
                 readLine("输入班级编号（留空表示全部）：",
@@ -3811,7 +2484,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "2") {
-
                 Student student;
 
                 if (!readLine("学号：", student.studentId) ||
@@ -3838,7 +2510,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "4") {
-
                 Id id;
 
                 if (!readLine("输入要删除的学号：", id)) {
@@ -3855,7 +2526,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "5") {
-
                 Result<std::vector<ClassInfo> > result =
                     service.listClasses(token);
 
@@ -3873,7 +2543,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "6") {
-
                 ClassInfo classInfo;
                 std::string mode;
                 std::string courseText;
@@ -3906,7 +2575,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "7") {
-
                 Id id;
 
                 if (!readLine("输入要删除的班级编号：", id)) {
@@ -3923,7 +2591,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "8") {
-
                 Result<std::vector<Teacher> > result =
                     service.listTeachers(token);
 
@@ -3941,7 +2608,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "9") {
-
                 Teacher teacher;
                 std::string mode;
 
@@ -3970,7 +2636,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "10") {
-
                 Id id;
 
                 if (!readLine("输入要删除的教师编号：", id)) {
@@ -3987,7 +2652,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "11") {
-
                 Result<std::vector<Course> > result =
                     service.listCourses(token, "");
 
@@ -4005,7 +2669,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "12") {
-
                 Course course;
                 std::string mode;
 
@@ -4034,7 +2697,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "13") {
-
                 Id id;
 
                 if (!readLine("输入要删除的课程编号：", id)) {
@@ -4051,7 +2713,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "14") {
-
                 Id studentId;
 
                 if (!readLine("学生学号：", studentId)) {
@@ -4064,7 +2725,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "15") {
-
                 GradeInput grade;
 
                 if (!readLine("学生学号：", grade.studentId) ||
@@ -4082,7 +2742,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "16") {
-
                 GradeKey key;
 
                 if (!readLine("学生学号：", key.studentId) ||
@@ -4100,7 +2759,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "17") {
-
                 std::string path;
                 std::string mode;
 
@@ -4134,7 +2792,6 @@ Status runAcademicMenu(
         // ==================== 教师菜单 ====================
 
         else if (displayPrincipal.role == Role::Teacher) {
-
             if (choice == "1") {
                 StudentQuery query;
                 if (!readLine("输入班级编号（留空表示所有所辖班级）：",
@@ -4147,7 +2804,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "2") {
-
                 Id studentId;
 
                 if (!readLine("学生学号：", studentId)) {
@@ -4158,7 +2814,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "3") {
-
                 GradeInput grade;
 
                 if (!readLine("学生学号：", grade.studentId) ||
@@ -4176,7 +2831,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "4") {
-
                 std::string path;
                 std::string mode;
 
@@ -4216,9 +2870,7 @@ Status runAcademicMenu(
         // ==================== 学生菜单 ====================
 
         else {
-
             if (choice == "1") {
-
                 Result<Student> result =
                     service.getStudent(
                         token,
@@ -4226,7 +2878,6 @@ Status runAcademicMenu(
                     );
 
                 if (result.ok()) {
-
                     const Student& student = result.value;
 
                     std::cout
@@ -4244,7 +2895,6 @@ Status runAcademicMenu(
             }
 
             else if (choice == "2") {
-
                 showGrades(
                     service.listGrades(
                         token,

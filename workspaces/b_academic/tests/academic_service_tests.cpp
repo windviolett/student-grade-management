@@ -30,9 +30,14 @@ class FakeStore : public IDataStore {
 public:
     DatabaseState data;
     int commitCount = 0;
+    bool failSnapshot = false;
+    bool failCommit = false;
     std::vector<AuditEvent> committedEvents;
 
     Result<DatabaseState> snapshot() const override {
+        if (failSnapshot) {
+            return Result<DatabaseState>::failure(ErrorCode::IoError, "Snapshot unavailable");
+        }
         return Result<DatabaseState>::success(data);
     }
 
@@ -42,7 +47,7 @@ public:
         const std::vector<AuditEvent>& events
     ) override {
 
-        if (data.revision != expectedRevision) {
+        if (failCommit || data.revision != expectedRevision) {
             return Status::failure(
                 ErrorCode::Conflict,
                 "Revision conflict"
@@ -1350,6 +1355,31 @@ GradeKey makeTestGradeKey(
     return key;
 }
 
+// 公共步骤失败时只记录一次失败日志，不能提交本批中的任何修改。
+void testContextAndCommitFailures() {
+    Fixture f;
+    f.store.failSnapshot = true;
+    const auto unavailable = f.service->getStudent("admin", "S001");
+    check("Snapshot failure keeps query target",
+          unavailable.status.code == ErrorCode::IoError && f.audit.records.size() == 1 &&
+          f.audit.records.back().action == "student.get" && f.audit.records.back().target == "S001");
+
+    f.store.failSnapshot = false;
+    const GradeInput grade = makeTestGradeInput("S001", "CPP", 85.25);
+    const auto rejected = f.service->upsertGrades("unknown", {grade});
+    check("Unknown actor rejected before writing",
+          rejected.code == ErrorCode::Unauthenticated && f.audit.records.size() == 2 &&
+          f.audit.records.back().action == "grade.upsert" && !f.audit.records.back().actorKnown &&
+          f.store.data.grades.empty() && f.store.commitCount == 0);
+
+    f.store.failCommit = true;
+    const auto conflict = f.service->upsertGrades("admin", {grade});
+    check("Conflict records one failure and discards grade and success events",
+          conflict.code == ErrorCode::Conflict && f.audit.records.size() == 3 &&
+          f.audit.records.back().outcome == ErrorCode::Conflict &&
+          f.audit.records.back().action == "grade.upsert" && f.audit.records.back().actorKnown &&
+          f.store.data.grades.empty() && f.store.committedEvents.empty() && f.store.commitCount == 0);
+}
 // 测试管理员录入和修改成绩
 void testGradeUpsert() {
     Fixture f;
@@ -2200,6 +2230,7 @@ void testStudentMenuReadsGrade() {
 // 依次运行档案、成绩、导入和菜单测试，每个用例单独构造测试环境。
 int main() {
 
+    testContextAndCommitFailures();
     testAdminCreate();
     testDuplicateStudent();
     testStudentOwnAccess();
