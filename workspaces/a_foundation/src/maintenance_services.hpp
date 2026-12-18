@@ -7,7 +7,7 @@ namespace sgm { namespace foundation {
 
 class FileStore;
 class SessionRegistry;
-
+// 日志与备份共用身份校验。恢复备份还需要通知会话表清除旧身份。
 class MaintenanceServices final : public IAuditService, public IBackupService {
 public:
     MaintenanceServices(FileStore& store, const IAccessControl& access, SessionRegistry& sessions);

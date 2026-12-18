@@ -99,7 +99,7 @@ AccountCreate member(const Id& id, const std::string& username, Role role, const
     if (role == Role::Teacher) request.account.teacherId = link;
     return request;
 }
-
+// 从空目录启动，验证首次建号、登录、强制改密以及旧会话失效。
 void initializeAndAuthenticate(Fixture& fixture) {
     CHECK(fixture.runtime->needsAdminInitialization());
     CHECK(fixture.store().snapshot().status.code == ErrorCode::NotFound);
@@ -169,7 +169,7 @@ void saveAcademicData(Fixture& fixture) {
     CHECK(fixture.store().commit(saved.revision, saved, {}).code == ErrorCode::InvalidArgument);
     CHECK(fixture.snapshot().revision == saved.revision);
 }
-
+// 建立教师与学生档案后，分别检查三种身份能访问的目标。
 void createMembersAndCheckScopes(Fixture& f) {
     auto t = member("AT01", "TeacherOne", Role::Teacher, "T01");
     auto s = member("AS01", "StudentOne", Role::Student, "0001");
@@ -223,7 +223,7 @@ void createMembersAndCheckScopes(Fixture& f) {
     reassigned.classes[0].teacherId = "T01";
     requireOk(f.store().commit(reassigned.revision, reassigned, {academicEvent()}));
 }
-
+// 同时检查筛选条件和角色限制，防止通过查询参数扩大可见范围。
 void filterAudit(Fixture& f) {
     auto& audit = f.runtime->audit();
     const auto studentRows = take(audit.query(f.student, AuditQuery()));
@@ -252,7 +252,7 @@ void filterAudit(Fixture& f) {
     filter.fromInclusive = "2026-02-30T00:00:00+08:00";
     CHECK(audit.query(f.admin, filter).status.code == ErrorCode::InvalidArgument);
 }
-
+// 对照备份前后的数据，再重新打开目录以检查持久化结果。
 void verifyBackupAndRestart(Fixture& f) {
     auto& backup = f.runtime->backup();
     const auto original = f.snapshot();
@@ -324,7 +324,7 @@ void verifyBackupAndRestart(Fixture& f) {
     const auto preBackup = readBytes(f.path("backups/" + events[0].event.detail.substr(prefix.size())));
     CHECK(preBackup.find("GRADE\t0001\tCPP\t9250\t") != std::string::npos);
 }
-
+// 验证账号维护和日志清空，清空操作本身应有记录。
 void manageAccountsAndClearAudit(Fixture& f) {
     auto& identity = f.identity();
     CHECK(identity.deleteAccounts(f.admin, {"ADMIN"}).code == ErrorCode::PermissionDenied);
@@ -360,7 +360,7 @@ void manageAccountsAndClearAudit(Fixture& f) {
     CHECK(after[0].event.actorAccountId == "ADMIN" && after[0].event.detail.find("cleared ") == 0);
 }
 
-} // namespace
+}
 
 int main() {
     try {

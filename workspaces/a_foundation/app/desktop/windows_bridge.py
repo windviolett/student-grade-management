@@ -1,4 +1,4 @@
-"""Use the project's C++ services in WSL with a native Windows Tk window."""
+"""Windows 上的 Tk 窗口通过子进程调用 WSL 中的 C++ 服务。"""
 
 import json
 from pathlib import Path, PureWindowsPath
@@ -8,7 +8,7 @@ import sys
 HERE = Path(__file__).resolve()
 FILE_ARGUMENT = {"import_grades": 0, "backup": 0, "restore": 0, "export_chart": 3, "export_text": 6}
 
-
+# 将文件选择框返回的路径转为 Linux 进程可以访问的形式。
 def linux_path(value):
     path = PureWindowsPath(value)
     head = path.drive.split("\\")
@@ -24,7 +24,7 @@ def windows_path(value):
         return str(PureWindowsPath(value[5].upper() + ":/", value[7:]))
     return str(PureWindowsPath(HERE.anchor, value.lstrip("/")))
 
-
+# 在同一个子进程中保持连接，页面间共享会话和数据目录锁。
 class Connection:
     def __init__(self):
         distribution = HERE.drive.split("\\")[-1]
@@ -68,7 +68,7 @@ def restore_initial_demo(directory):
     finally:
         connection.close()
 
-
+# 只转换涉及文件的参数和结果，账号、学号等普通文本保持原值。
 def call(connection, area, action, args):
     if action in FILE_ARGUMENT:
         args = list(args)
@@ -85,7 +85,7 @@ def call(connection, area, action, args):
 def as_tuple(value):
     return tuple(as_tuple(item) for item in value) if isinstance(value, list) else value
 
-
+# 在子进程中逐行读取请求，执行后按相同顺序返回结果。
 def serve():
     from desktop import bridge, legacy_console_running
     from demo import restore_initial_demo

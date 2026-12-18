@@ -8,7 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module)
 get_filename_component(SGM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 add_subdirectory("${SGM_ROOT}" core EXCLUDE_FROM_ALL)
-
+# 桌面扩展把界面请求转给与终端共用的三个业务库。
 Python3_add_library(_sgm_desktop MODULE bridge.cpp)
 target_link_libraries(_sgm_desktop PRIVATE sgm_foundation sgm_academic sgm_analytics)
 sgm_set_warnings(_sgm_desktop)

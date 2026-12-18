@@ -16,14 +16,14 @@ Status missingState() {
 Status auditUnavailable() {
     return Status::failure(ErrorCode::AuditUnavailable, "could not persist the audit event");
 }
-
+// 正式文件与备份共用解码规则，损坏的数据不能直接进入内存。
 Result<StateFile> readStateFile(const std::string& path) {
     const auto text = readFile(path);
     if (!text.ok()) return Result<StateFile>::failure(text.status.code, text.status.message);
     return decodeState(text.value);
 }
 
-} // namespace
+}
 
 FileStore::FileStore(const std::string& directory)
     : directory_(directory), path_(joinPath(directory, "state.txt")) {}
@@ -33,7 +33,7 @@ Status FileStore::load() {
     if (!directory.ok()) return directory.status;
     if (directory.value != PathKind::Missing && directory.value != PathKind::Directory)
         return Status::failure(ErrorCode::IoError, "data directory must be a directory");
-
+    // 遗留的临时文件表示上次保存可能中断，先报告异常，防止误建空库。
     const auto pending = inspectPath(path_ + ".tmp");
     if (!pending.ok()) return pending.status;
     if (pending.value != PathKind::Missing)
@@ -49,7 +49,7 @@ Status FileStore::load() {
     initialized_ = true;
     return Status::success();
 }
-
+// 将首位管理员和初始化日志作为第一份完整状态写入。
 Status FileStore::initialize(const AccountRecord& admin, const AuditEvent& event) {
     if (initialized_)
         return Status::failure(ErrorCode::Conflict, "administrator is already initialized");
@@ -59,7 +59,7 @@ Status FileStore::initialize(const AccountRecord& admin, const AuditEvent& event
     next.data.accounts.push_back(admin);
     return persist(std::move(next), {event});
 }
-
+// 只复制业务数据供调用方编辑，历史日志由存储层维护。
 Result<DatabaseState> FileStore::snapshot() const {
     if (!initialized_) {
         const Status status = missingState();
@@ -67,7 +67,7 @@ Result<DatabaseState> FileStore::snapshot() const {
     }
     return Result<DatabaseState>::success(current_.data);
 }
-
+// 旧快照不能覆盖新版本。调用方遇到版本冲突时需要重新读取数据。
 Status FileStore::commit(std::uint64_t expectedRevision, const DatabaseState& nextState,
                          const std::vector<AuditEvent>& events) {
     if (!initialized_) return missingState();
@@ -81,12 +81,12 @@ Status FileStore::commit(std::uint64_t expectedRevision, const DatabaseState& ne
     next.audit = current_.audit;
     return persist(std::move(next), events);
 }
-
+// 单独写日志也会推进版本号，之前取出的业务快照随之过期。
 Status FileStore::record(const AuditEvent& event) {
     if (!initialized_) return auditUnavailable();
     return persist(current_, {event}).ok() ? Status::success() : auditUnavailable();
 }
-
+// 保留业务数据，新的日志列表只记录这次清空操作。
 Status FileStore::clearAudit(const AuditEvent& event) {
     if (!initialized_) return missingState();
     StateFile next;
@@ -99,7 +99,7 @@ Status FileStore::addAudit(StateFile& next, const std::vector<AuditEvent>& event
     if (!validTimestamp(time)) return auditUnavailable();
     std::set<Id> ids;
     for (const auto& record : next.audit) ids.insert(record.logId);
-
+    // 从操作发生时的账号资料补全角色和用户名，同一批事件共用时间戳。
     for (const auto& event : events) {
         AuditRecord record;
         record.occurredAt = time;
@@ -121,7 +121,7 @@ Status FileStore::addAudit(StateFile& next, const std::vector<AuditEvent>& event
     }
     return Status::success();
 }
-
+// 在传入的副本上检查状态、补写日志并增加版本号。
 Status FileStore::persist(StateFile next, const std::vector<AuditEvent>& events) {
     const auto live = inspectPath(path_);
     if (!live.ok()) return live.status;
@@ -136,14 +136,14 @@ Status FileStore::persist(StateFile next, const std::vector<AuditEvent>& events)
     const Status logged = addAudit(next, events);
     if (!logged.ok()) return logged;
     ++next.data.revision;
-
+    // 文件替换成功后才切换内存状态，写入失败时仍可读到原数据。
     const Status installed = installFile(path_, encodeState(next), initialized_);
     if (!installed.ok()) return installed;
     current_ = std::move(next);
     initialized_ = true;
     return Status::success();
 }
-
+// 备份包含业务数据和已有日志，使用独立文件名保存。
 Result<BackupReceipt> FileStore::saveBackup(const std::string& directory, const std::string& prefix) const {
     const Status ready = ensureDirectory(directory);
     if (!ready.ok()) return Result<BackupReceipt>::failure(ready.code, ready.message);
@@ -161,7 +161,7 @@ Result<BackupReceipt> FileStore::saveBackup(const std::string& directory, const 
 Result<StateFile> FileStore::loadBackup(const std::string& path) {
     return readStateFile(path);
 }
-
+// 在当前版本与备份版本中取较大值，保存时再递增，防止恢复后旧快照重新生效。
 Status FileStore::saveRestored(StateFile restored, const AuditEvent& event) {
     restored.data.revision = std::max(current_.data.revision, restored.data.revision);
     return persist(std::move(restored), {event});

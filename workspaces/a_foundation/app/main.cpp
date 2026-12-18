@@ -21,7 +21,7 @@ using namespace sgm;
 
 #ifdef _WIN32
 std::string dataDirectoryArgument() {
-    // WC_ERR_INVALID_CHARS is hidden by the legacy MinGW headers at their default WINVER.
+    // 旧版 MinGW 在默认的 Windows 版本设置下未声明此转换标志。
     const DWORD rejectMalformedUtf16 = 0x00000080;
     int count = 0;
     LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -50,7 +50,7 @@ std::string ask(const char* prompt) {
     std::getline(std::cin, value);
     return value;
 }
-
+// 输入密码时临时关闭终端回显，读取结束后恢复原设置。
 std::string askPassword(const char* prompt) {
 #ifdef _WIN32
     const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
@@ -94,7 +94,7 @@ const char* roleLabel(Role role) {
     }
     return "未知";
 }
-
+// 把字段中的换行和制表符处理成单行内容，防止日志错列。
 std::string oneLine(const std::string& value) {
     std::string text;
     for (char c : value) {
@@ -138,7 +138,7 @@ std::size_t consoleWidth(const std::string& value) {
             (point >= 0x200c && point <= 0x200d) ||
             (point >= 0xfe00 && point <= 0xfe0f))
             continue;
-        // Use display columns rather than UTF-8 bytes for CJK and fullwidth text.
+        // 中文和全角字符按终端占用的列数计宽，不能直接用 UTF-8 字节数对齐。
         const bool wide = (point >= 0x1100 && point <= 0x115f) ||
             point == 0x2329 || point == 0x232a ||
             (point >= 0x2e80 && point <= 0xa4cf && point != 0x303f) ||
@@ -157,11 +157,11 @@ std::size_t consoleWidth(const std::string& value) {
 
 template <std::size_t Columns>
 using TableRow = std::array<std::string, Columns>;
-
+// 列数由模板参数确定，账号表与日志表共用一套排版逻辑。
 template <std::size_t Columns>
 void printTable(const TableRow<Columns>& headings, std::vector<TableRow<Columns>> rows) {
     if (rows.empty()) return;
-
+    // 先扫描表头和所有数据行，取每列最大的显示宽度。
     std::array<std::size_t, Columns> widths{};
     for (std::size_t col = 0; col < Columns; ++col) widths[col] = consoleWidth(headings[col]);
     for (auto& row : rows) {
@@ -172,7 +172,7 @@ void printTable(const TableRow<Columns>& headings, std::vector<TableRow<Columns>
             if (width > widths[col]) widths[col] = width;
         }
     }
-
+    // 根据显示宽度补空格，最后一列无需填充。
     const auto printRow = [&widths](const TableRow<Columns>& row) {
         for (std::size_t col = 0; col < Columns; ++col) {
             std::cout << row[col];
@@ -185,7 +185,7 @@ void printTable(const TableRow<Columns>& headings, std::vector<TableRow<Columns>
     printRow(headings);
     for (const auto& row : rows) printRow(row);
 }
-
+// 已有账号可在一行输入多个编号，空格用于分隔。
 std::vector<Id> askIds() {
     std::istringstream input(ask("账号 ID，以空格分隔 > "));
     std::vector<Id> ids;
@@ -193,7 +193,7 @@ std::vector<Id> askIds() {
     while (input >> id) ids.push_back(id);
     return ids;
 }
-
+// 创建时逐条收集完整信息。编号留空结束录入，再把整批交给账号服务。
 void createAccounts(IIdentityService& identity, const SessionToken& token) {
     std::vector<AccountCreate> accounts;
     std::cout << "逐条填写，账号 ID 留空时结束录入。\n";
@@ -206,7 +206,7 @@ void createAccounts(IIdentityService& identity, const SessionToken& token) {
             request.account.role = Role::Student;
             request.account.studentId = ask("绑定学号 > ");
         } else if (role == "2") {
-            request.account.role = Role::Teacher;
+            request.account.role = Role::Teacher;  // 教师编号指向已建好的档案，可与登录账号编号不同。
             request.account.teacherId = ask("绑定教师 ID > ");
         } else if (role == "3") {
             request.account.role = Role::Admin;
@@ -219,7 +219,7 @@ void createAccounts(IIdentityService& identity, const SessionToken& token) {
     }
     if (std::cin && !accounts.empty()) printStatus(identity.createAccounts(token, accounts));
 }
-
+// 一个账号对应一个临时密码，收集完毕后统一重置。
 void resetPasswords(IIdentityService& identity, const SessionToken& token) {
     std::vector<PasswordReset> resets;
     std::cout << "逐条填写，账号 ID 留空时结束录入。\n";
@@ -232,7 +232,7 @@ void resetPasswords(IIdentityService& identity, const SessionToken& token) {
     if (std::cin && !resets.empty() && confirm("重置后目标账号须重新登录并改密。输入 yes 确认 > "))
         printStatus(identity.resetPasswords(token, resets));
 }
-
+// 菜单负责读取选择和显示结果，具体权限由账号服务判断。
 void runAccounts(IIdentityService& identity, const SessionToken& token) {
     const std::string choice = ask("\n1 列表  2 批量创建  3 启用  4 禁用  5 批量重置密码  6 批量删除  0 返回 > ");
     if (choice == "1") {
@@ -269,7 +269,7 @@ void runAccounts(IIdentityService& identity, const SessionToken& token) {
         std::cout << "请输入菜单中的编号。\n";
     }
 }
-
+// 将常见日志动作和失败原因转成便于阅读的描述。
 std::string auditDescription(const AuditEvent& event) {
     if (event.detail == "first administrator initialized") return "已创建首位管理员";
     if (event.detail == "account operation completed" || event.detail == "operation completed")
@@ -294,7 +294,7 @@ std::string auditDescription(const AuditEvent& event) {
     }
     return event.detail;
 }
-
+// 按身份提供筛选项，日志服务再限制可见记录。
 void queryAudit(IAuditService& audit, const SessionToken& token, Role role) {
     std::cout << "筛选项可留空，时间格式 YYYY-MM-DDTHH:MM:SS+08:00。\n";
     AuditQuery filter;
@@ -326,7 +326,7 @@ void queryAudit(IAuditService& audit, const SessionToken& token, Role role) {
         std::move(table));
     std::cout << "共 " << rows.value.size() << " 条记录。\n";
 }
-
+// 菜单只借用各模块的接口，实际对象在主函数中统一创建。
 struct MenuServices {
     IIdentityService& identity;
     IAccessControl& access;
@@ -338,7 +338,7 @@ struct MenuServices {
     IReportService& reports;
 #endif
 };
-
+// 修改成功后原会话失效，返回值用于决定是否回到登录页。
 bool changePassword(IIdentityService& identity, const SessionToken& token) {
     const std::string oldPassword = askPassword("当前密码 > ");
     const std::string password = askPassword("新密码 > ");
@@ -352,7 +352,7 @@ bool changePassword(IIdentityService& identity, const SessionToken& token) {
     if (status.ok()) std::cout << "请使用新密码重新登录。\n";
     return status.ok();
 }
-
+// 每轮重新取得身份。首次改密完成前，只展示修改密码与退出选项。
 void runSession(MenuServices& services, const SessionToken& token) {
     while (std::cin) {
         const auto principal = services.access.principal(token);
@@ -411,8 +411,8 @@ void runSession(MenuServices& services, const SessionToken& token) {
     printStatus(services.identity.logout(token));
 }
 
-} // namespace
-
+}
+// 打开指定的数据目录，首次使用时先创建管理员，再进入登录循环。
 int main(int argc, char** argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
@@ -455,7 +455,7 @@ int main(int argc, char** argv) {
         printStatus(status);
         if (!status.ok() && status.code != ErrorCode::InvalidArgument) return 1;
     }
-
+// 完整版把同一套存储、权限和日志接口传给教务与分析模块。
 #ifndef SGM_FOUNDATION_ONLY
     auto academicService = sgm::academic::createAcademicService(
         runtime.store(), runtime.accessControl(), runtime.auditSink());

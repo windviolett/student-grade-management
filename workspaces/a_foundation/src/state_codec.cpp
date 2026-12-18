@@ -25,7 +25,7 @@ const std::pair<ErrorCode, const char*> errors[] = {
     {ErrorCode::IoError, "IoError"}, {ErrorCode::FormatError, "FormatError"},
     {ErrorCode::AuditUnavailable, "AuditUnavailable"}
 };
-
+// 枚举按约定名称读写，调整枚举声明顺序不会改变文件中已有值的含义。
 template <typename Enum, std::size_t Size>
 const char* enumName(const std::pair<Enum, const char*> (&names)[Size], Enum value) {
     for (const auto& entry : names)
@@ -43,7 +43,7 @@ bool readEnum(const std::pair<Enum, const char*> (&names)[Size], const std::stri
     }
     return false;
 }
-
+// 逐位解析无符号整数，在乘十和加上下一位之前先检查是否溢出。
 bool readInteger(const std::string& text, std::uint64_t& number) {
     if (text.empty()) return false;
     number = 0;
@@ -67,7 +67,7 @@ bool readCredits(const std::string& text, double& value) {
     input.imbue(std::locale::classic());
     return (input >> std::noskipws >> value) && input.eof() && value > 0.0;
 }
-
+// 固定小数点格式并保留足够的有效位，使学分写回再读取后保持原值。
 std::string writeCredits(double credits) {
     std::ostringstream output;
     output.imbue(std::locale::classic());
@@ -80,7 +80,7 @@ void trimCarriageReturn(std::string& line) {
 }
 
 typedef std::vector<std::string> Fields;
-
+// 只有未转义的制表符才分隔字段，字段中的转义字符在此还原。
 bool splitFields(const std::string& line, Fields& fields) {
     fields.emplace_back();
     for (std::size_t i = 0; i < line.size(); ++i) {
@@ -105,7 +105,7 @@ bool splitFields(const std::string& line, Fields& fields) {
         if (!validText(field)) return false;
     return true;
 }
-
+// 与 splitFields 配对，字段中的特殊字符不能被当成分隔符。
 void writeRow(std::ostream& output, std::initializer_list<std::string> fields) {
     bool first = true;
     for (const auto& field : fields) {
@@ -125,7 +125,7 @@ void writeRow(std::ostream& output, std::initializer_list<std::string> fields) {
 }
 
 typedef std::map<Id, std::map<std::uint64_t, Id> > ClassCourseOrder;
-
+// 账号行同时包含公开资料和密码校验字段，读入时分别保存。
 bool readAccount(const Fields& row, AccountRecord& record) {
     if (row.size() != 12) return false;
     auto& info = record.info;
@@ -162,7 +162,7 @@ bool readAudit(const Fields& row, AuditRecord& record) {
     event.detail = row[9];
     return validId(record.logId) && validTimestamp(record.occurredAt) && validAuditEvent(event);
 }
-
+// 按行首标记分派记录，先收集班级的课程顺序，等班级全部读完再关联。
 bool readRecord(const Fields& row, StateFile& state, ClassCourseOrder& courseOrder, std::set<Id>& logIds) {
     const std::string& tag = row.front();
     auto& data = state.data;
@@ -216,11 +216,11 @@ Result<StateFile> badLine(std::size_t line, const std::string& reason) {
     return Result<StateFile>::failure(ErrorCode::FormatError, "line " + std::to_string(line) + ": " + reason);
 }
 
-} // namespace
+}
 
 const char* roleName(Role role) { return enumName(roles, role); }
 const char* errorName(ErrorCode code) { return enumName(errors, code); }
-
+// 先核对文件标识和版本，再将各行读到一份独立的状态中。
 Result<StateFile> decodeState(const std::string& bytes) {
     std::istringstream input(bytes);
     std::string line;
@@ -236,7 +236,7 @@ Result<StateFile> decodeState(const std::string& bytes) {
     if (!splitFields(line, meta) || meta.size() != 2 || meta[0] != "META" ||
         !readInteger(meta[1], state.data.revision))
         return badLine(2, "invalid META revision");
-
+    // 按文件实际行号报告格式错误，方便定位损坏的记录。
     std::size_t lineNumber = 2;
     ClassCourseOrder courseOrder;
     std::set<Id> logIds;
@@ -248,7 +248,7 @@ Result<StateFile> decodeState(const std::string& bytes) {
         if (!splitFields(line, row) || !readRecord(row, state, courseOrder, logIds))
             return badLine(lineNumber, "invalid state record");
     }
-
+    // 每班的课程序号从零连续排列，缺号或指向未知班级都不能接受。
     for (auto& group : state.data.classes) {
         auto order = courseOrder.find(group.classId);
         if (order == courseOrder.end()) continue;
@@ -266,7 +266,7 @@ Result<StateFile> decodeState(const std::string& bytes) {
     if (!status.ok()) return Result<StateFile>::failure(ErrorCode::FormatError, status.message);
     return Result<StateFile>::success(std::move(state));
 }
-
+// 按固定顺序写出各类记录，课程在班内的位置单独保存。
 std::string encodeState(const StateFile& state) {
     std::ostringstream output;
     const DatabaseState& data = state.data;

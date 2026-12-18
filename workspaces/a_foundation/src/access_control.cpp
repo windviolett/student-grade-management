@@ -13,7 +13,7 @@ Status denied() {
 Status invalidScope() {
     return Status::failure(ErrorCode::InvalidArgument, "invalid or inconsistent resource scope");
 }
-
+// 先按角色筛掉无权执行的动作。通过这里后，还要核对具体学生、班级或账号。
 bool permitRole(Role role, Operation operation) {
     switch (operation) {
         case Operation::ReadStudent:
@@ -48,7 +48,7 @@ bool permitRole(Role role, Operation operation) {
 }
 
 bool allowListScope(Operation operation) {
-    // Callers filter their lists by resolving every included student or class.
+    // 允许先请求列表的操作仍须逐项过滤，成绩导入也要逐行核对所属班级。
     return operation == Operation::ReadStudent || operation == Operation::ReadClasses ||
         operation == Operation::ReadTeachers || operation == Operation::ImportGrades;
 }
@@ -59,11 +59,11 @@ bool needsStudent(Operation operation) {
         operation == Operation::WriteGrades;
 }
 
-} // namespace
+}
 
 AccessControl::AccessControl(const FileStore& store, const SessionRegistry& sessions)
     : store_(store), sessions_(sessions) {}
-
+// 会话只提供账号编号。每次从当前记录取得角色、启用状态和绑定档案。
 Result<Principal> AccessControl::principal(const SessionToken& token) const {
     const auto accountId = sessions_.accountFor(token);
     if (!accountId.ok()) return Result<Principal>::failure(accountId.status.code, accountId.status.message);
@@ -79,7 +79,7 @@ Result<Principal> AccessControl::principal(const SessionToken& token) const {
     principal.mustChangePassword = account->info.mustChangePassword;
     return Result<Principal>::success(std::move(principal));
 }
-
+// 先确认操作人和动作，再校验目标。管理员也要满足范围字段之间的一致性。
 Status AccessControl::check(const SessionToken& token, Operation operation, const ResourceScope& scope) const {
     const auto resolved = principal(token);
     if (!resolved.ok()) return resolved.status;
@@ -91,7 +91,7 @@ Status AccessControl::check(const SessionToken& token, Operation operation, cons
         (!scope.studentId.empty() && !validId(scope.studentId)) ||
         (!scope.classId.empty() && !validId(scope.classId)))
         return invalidScope();
-
+    // 日志和账号管理使用账号范围，不接收学号或班级编号。
     if (operation == Operation::ReadAudit || operation == Operation::ManageAccounts) {
         if (!scope.studentId.empty() || !scope.classId.empty()) return invalidScope();
         if (actor.role == Role::Admin || scope.accountId.empty() || scope.accountId == actor.accountId)
@@ -100,7 +100,7 @@ Status AccessControl::check(const SessionToken& token, Operation operation, cons
     }
     if (!scope.accountId.empty()) return invalidScope();
 
-    // Student scope is resolved from the stored profile before looking up a requested ID.
+    // 学生只能查询本人。先挡住其他学号，再查档案，避免透露该学号是否存在。
     if (actor.role == Role::Student && !scope.studentId.empty() && scope.studentId != actor.studentId)
         return denied();
     const DatabaseState& state = store_.current().data;
@@ -110,7 +110,7 @@ Status AccessControl::check(const SessionToken& token, Operation operation, cons
         if (!student) return Status::failure(ErrorCode::NotFound, "student does not exist");
         if (!scope.classId.empty() && scope.classId != student->classId) return invalidScope();
     }
-    const Id& classId = student ? student->classId : scope.classId;
+    const Id& classId = student ? student->classId : scope.classId;  // 同时给出两项时，以档案中的班级为准。
     const ClassInfo* group = nullptr;
     if (!classId.empty()) {
         group = findClass(state, classId);
@@ -119,10 +119,10 @@ Status AccessControl::check(const SessionToken& token, Operation operation, cons
     if (actor.role == Role::Admin) return Status::success();
 
     if (needsStudent(operation) && !student) return invalidScope();
-    // ReadCourses always needs an explicit class for a non-admin. Ranking,
-    // statistics, and class exports likewise need a concrete class scope.
+    // 普通用户查询课程、班级排名、统计或导出时，必须能确定目标班级。
+    // 需要具体学生的操作还必须先找到该生，不能只给班级编号。
     if (!group) return allowListScope(operation) ? Status::success() : invalidScope();
-    if (actor.role == Role::Teacher)
+    if (actor.role == Role::Teacher)  // 教师权限随班主任分配变化。
         return group->teacherId == actor.teacherId ? Status::success() : denied();
 
     const Student* own = findStudent(state, actor.studentId);

@@ -14,7 +14,7 @@ GOLD = "#edc986"
 ROLE_NAMES = {"admin": "管理员", "teacher": "教师", "student": "学生"}
 DISPLAY_SIZES = [(10, "紧凑"), (11, "标准"), (13, "投屏")]
 
-
+# 把字号和显示尺寸的设置集中应用到当前窗口。
 def set_display_size(root, size):
     family = "Noto Sans CJK SC" if "Noto Sans CJK SC" in font.families(root) else "Microsoft YaHei UI"
     fonts = {
@@ -127,13 +127,13 @@ def field(parent, label, row, value="", *, secret=False, locked=False):
     ttk.Label(parent, text=label, style="Card.TLabel" if parent.cget("style") == "Card.TFrame" else "TLabel").grid(row=row, column=0, sticky="w", padx=(0, 14), pady=6)
     variable = tk.StringVar(parent, value=value)
     entry = ttk.Entry(parent, textvariable=variable, show="•" if secret else "")
-    entry.variable = variable  # Keep the text alive even for read-only fields.
+    entry.variable = variable  # 让输入框持有变量引用，避免只读字段的文字随局部变量释放而消失。
     entry.grid(row=row, column=1, sticky="ew", pady=6)
     if locked:
         entry.state(["readonly"])
     return variable
 
-
+# 下拉框显示名称，取值时返回对应编号，避免同名记录混淆。
 class Choice(ttk.Combobox):
     def __init__(self, parent, options, selected="", width=20):
         super().__init__(parent, state="readonly", width=width, cursor="hand2", exportselection=False)
@@ -177,7 +177,7 @@ class AutoScrollbar(ttk.Scrollbar):
             self.grid()
         super().set(first, last)
 
-
+# 表格分别保存原始数据和排版后的内容，后续编辑使用原值。
 class Grid(tk.Frame):
     def __init__(self, parent, headings, widths=None, height=10, multiple=False, numeric=()):
         super().__init__(parent, bg=LINE, padx=1, pady=1)
@@ -202,7 +202,7 @@ class Grid(tk.Frame):
 
     def padded(self, index, value):
         return f"{value}　" if index in self.numeric else f"　{value}"
-
+    # 用行下标关联界面和数据，刷新时两边一起重建。
     def replace(self, values):
         self.values = list(values)
         old = self.tree.get_children()
@@ -229,7 +229,7 @@ class Grid(tk.Frame):
         self.tree.bind("<Double-1>", activate)
         self.tree.bind("<Return>", activate)
 
-
+# 统一弹窗的父窗口、正文布局和操作按钮。
 class Dialog(tk.Toplevel):
     def __init__(self, parent, title, width=540):
         super().__init__(parent)

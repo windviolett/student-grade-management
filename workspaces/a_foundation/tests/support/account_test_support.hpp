@@ -1,8 +1,8 @@
 #ifndef SGM_A_ACCOUNT_TEST_SUPPORT_HPP
 #define SGM_A_ACCOUNT_TEST_SUPPORT_HPP
 
-// TEST/DEMO ONLY. No real authentication, password hashing, file storage or log
-// persistence is supplied here. This header must not enter the production lib.
+// 仅用于测试和演示，使用内存数据模拟账号、权限与日志。
+// 这里不执行真实登录、密码计算或文件读写，正式服务不依赖此头文件。
 #include "account_identity_service.hpp"
 #include "session_registry.hpp"
 #include <algorithm>
@@ -61,7 +61,7 @@ public:
         if (expected != state_.revision) return Status::failure(ErrorCode::Conflict, "stale revision");
         if (events.empty()) return Status::failure(ErrorCode::InvalidArgument, "audit event required");
         if (commitFailure != ErrorCode::Ok) return Status::failure(commitFailure, "injected commit failure");
-        // Build both replacements before changing either live test collection.
+        // 两份替换数据都准备好后再交换，避免只更新一半。
         DatabaseState replacement = next;
         replacement.revision = state_.revision + 1;
         std::vector<AuditEvent> log = committedEvents;
@@ -72,7 +72,7 @@ public:
         return Status::success();
     }
 private:
-    DatabaseState state_; // Controlled fixtures only; not a full schema validator.
+    DatabaseState state_;  // 只接收受控样例，完整数据校验由正式存储层负责。
 };
 
 class RecordingAudit : public IAuditSink {
@@ -128,7 +128,7 @@ inline SessionToken adminToken() { return "TEST_ONLY_ADMIN_SESSION"; }
 inline SessionToken teacherToken() { return "TEST_ONLY_TEACHER_SESSION"; }
 inline SessionToken studentToken() { return "TEST_ONLY_STUDENT_SESSION"; }
 inline SessionToken secondStudentToken() { return "TEST_ONLY_SECOND_STUDENT_SESSION"; }
-
+// 每个测试各自创建一份依赖和样例，避免前一项操作影响下一项。
 struct Fixture {
     MemoryStore store;
     SessionRegistry sessions;

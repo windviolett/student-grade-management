@@ -31,8 +31,8 @@ bool randomBytes(unsigned char* buffer, std::size_t size) {
 
 bool derive(const std::string& password, Salt& salt, std::uint32_t workFactor, Digest& digest) {
 #ifdef _WIN32
-    // The bundled MinGW import library predates this export. Resolve it from
-    // the same bcrypt.dll that supplies the other CNG functions.
+    // 部分旧版编译环境的导入库缺少该函数。
+    // 从系统密码库动态取得函数地址，与其他密码操作使用同一实现。
     const HMODULE bcrypt = GetModuleHandleW(L"bcrypt.dll");
     if (!bcrypt) return false;
     const auto pbkdf2 = reinterpret_cast<decltype(&BCryptDeriveKeyPBKDF2)>(
@@ -42,7 +42,7 @@ bool derive(const std::string& password, Salt& salt, std::uint32_t workFactor, D
     if (BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr,
                                     BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0)
         return false;
-    // CNG's non-const password pointer is an input parameter.
+    // 系统接口的密码参数没有常量限定，调用时仍只将它作为输入。
     auto* bytes = reinterpret_cast<unsigned char*>(const_cast<char*>(password.data()));
     const NTSTATUS result = pbkdf2(provider, bytes, static_cast<ULONG>(password.size()),
         salt.data(), static_cast<ULONG>(salt.size()), workFactor,
@@ -95,15 +95,15 @@ void decodeHex(const std::string& text, std::array<unsigned char, Size>& bytes) 
         bytes[i] = static_cast<unsigned char>(hexDigit(text[2 * i]) * 16 + hexDigit(text[2 * i + 1]));
 }
 
-} // namespace
-
+}
+// 长度按编码后的字节数计算，和桌面表单的检查保持一致。
 bool validPassword(const std::string& password) {
     return password.size() >= 8 && password.size() <= 64 &&
         std::none_of(password.begin(), password.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
 }
 
 bool validPasswordRecord(const PasswordRecord& record) {
-    // Also bound the cost of verifying an imported or restored password record.
+    // 校验恢复或导入的记录时也限制迭代次数，避免异常参数带来过大开销。
     return record.algorithm == algorithm && record.workFactor >= iterations &&
         record.workFactor <= 2000000 &&
         validHex(record.salt, saltSize) && validHex(record.digest, digestSize);
@@ -117,7 +117,7 @@ Result<std::string> secureRandomHex(std::size_t bytes) {
         return Result<std::string>::failure(ErrorCode::IoError, "secure random generator failed");
     return Result<std::string>::success(hex(buffer.data(), bytes));
 }
-
+// 每次新建或重置密码都生成新盐。保存算法、参数和摘要，供以后验证。
 Result<PasswordRecord> PasswordHasher::hash(const std::string& password) const {
     if (!validPassword(password))
         return Result<PasswordRecord>::failure(ErrorCode::InvalidArgument,
@@ -133,7 +133,7 @@ Result<PasswordRecord> PasswordHasher::hash(const std::string& password) const {
     record.digest = hex(digest.data(), digest.size());
     return Result<PasswordRecord>::success(std::move(record));
 }
-
+// 校验过程出错与密码不匹配分开返回。调用方先看状态，再看布尔结果。
 Result<bool> PasswordHasher::verify(const std::string& password, const PasswordRecord& stored) const {
     if (!validPasswordRecord(stored))
         return Result<bool>::failure(ErrorCode::FormatError, "invalid password record");

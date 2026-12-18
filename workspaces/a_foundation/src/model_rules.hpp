@@ -4,7 +4,7 @@
 #include "sgm/contracts.hpp"
 
 namespace sgm { namespace foundation {
-
+// 账号编号与登录名采用不同的格式规则，登录名还允许使用点号。
 bool validId(const Id& id);
 bool validRole(Role role);
 bool validUsername(const std::string& username);
@@ -17,7 +17,7 @@ const AccountRecord* findAccountRecord(const DatabaseState& state, const Id& id)
 const Student* findStudent(const DatabaseState& state, const Id& id);
 const ClassInfo* findClass(const DatabaseState& state, const Id& id);
 
-// Validate account metadata first, so a rejected batch does not derive any passwords.
+// 先检查整批账号及其绑定关系，批次不合法时不计算密码摘要。
 Status validateAccounts(const DatabaseState& state);
 Status validateState(const DatabaseState& state);
 bool validAuditEvent(const AuditEvent& event);

@@ -32,7 +32,7 @@ std::wstring nativePath(const std::string& path) {
     const DWORD length = GetFullPathNameW(wide.c_str(), capacity, &absolute[0], nullptr);
     if (!length || length >= capacity) return {};
     absolute.resize(length);
-    // Win32 directory creation also reserves space for a child file name.
+    // 在 Windows 上创建目录时还要为子文件名预留路径长度。
     if (absolute.size() < MAX_PATH - 12 || absolute.compare(0, 4, L"\\\\?\\") == 0)
         return absolute;
     if (absolute.compare(0, 2, L"\\\\") == 0)
@@ -57,7 +57,7 @@ bool makeDirectory(const std::string& path) {
 
 bool publishFile(const std::string& temp, const std::string& path, bool replace) {
     if (replace) return std::rename(temp.c_str(), path.c_str()) == 0;
-    // A hard link publishes a new file without replacing an existing destination.
+    // 用硬链接发布新文件，目标已存在时保留原文件并返回失败。
     if (::link(temp.c_str(), path.c_str()) != 0) return false;
     std::remove(temp.c_str());
     return true;
@@ -79,7 +79,7 @@ std::string parentPath(const std::string& path) {
 #endif
     return path.substr(0, length);
 }
-
+// 排他创建临时文件，避免覆盖上一次中断写入留下的内容。
 Status writeNewFile(const std::string& path, const std::string& bytes) {
 #ifdef _WIN32
     const int fd = _wopen(nativePath(path).c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
@@ -102,7 +102,7 @@ Status writeNewFile(const std::string& path, const std::string& bytes) {
         removeFile(path);
         return fileError("cannot open temporary file for writing");
     }
-
+    // 写入后还要检查缓冲区刷新和关闭结果，磁盘错误可能在这两步才出现。
     bool success = std::fwrite(bytes.data(), 1, bytes.size(), stream) == bytes.size() &&
         std::fflush(stream) == 0;
 #ifdef _WIN32
@@ -118,8 +118,8 @@ Status writeNewFile(const std::string& path, const std::string& bytes) {
     return Status::success();
 }
 
-} // namespace
-
+}
+// 区分路径不存在、文件类型不符和无法访问，只有确实缺失时才能初始化。
 Result<PathKind> inspectPath(const std::string& path) {
     if (path.empty() || path.find('\0') != std::string::npos)
         return Result<PathKind>::failure(ErrorCode::InvalidArgument, "empty or invalid file path");
@@ -199,7 +199,7 @@ Status removeFile(const std::string& path) {
 #endif
     return removed ? Status::success() : fileError("cannot remove file");
 }
-
+// 先写入同目录的临时文件，逐字节回读一致后再替换目标。
 Status installFile(const std::string& path, const std::string& bytes, bool replace) {
     const std::string temp = path + ".tmp";
     const Status written = writeNewFile(temp, bytes);

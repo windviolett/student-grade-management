@@ -7,15 +7,15 @@ namespace sgm { namespace foundation { namespace account_ops {
 
 typedef std::vector<AccountRecord> AccountList;
 
-// const 引用避免为只读查询复制输入容器；返回公开资料的副本，不暴露凭据。
+// 只读引用避免复制整个容器。返回公开资料副本，内部的口令校验记录不随列表传出。
 std::vector<AccountInfo> publicAccounts(const AccountList& accounts);
 Result<AccountInfo> findAccount(const std::vector<AccountInfo>& accounts, const Id& id);
 Result<std::vector<std::size_t> > accountTargets(const AccountList& accounts, const std::vector<Id>& ids);
 
-// 第二参数的类型决定重载选择；AccountList& 用于修改调用者的原容器。
-// 单个版本复用批量版本，统一输入校验与管理员保护规则。
+// 第二个参数区分单个账号和一批账号，首个参数引用本次操作的候选列表。
+// 单个版本调用批量版本，共用查重和保留管理员的规则。
 Status setEnabled(AccountList& accounts, const Id& id, bool enabled);
 Status setEnabled(AccountList& accounts, const std::vector<Id>& ids, bool enabled);
 
-} } } // namespace sgm::foundation::account_ops
+} } }
 #endif

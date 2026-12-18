@@ -39,7 +39,7 @@ MESSAGES = {
     "invalid audit time interval or filter text": "日志筛选时间或文本格式有误。",
 }
 
-
+# 兼容旧版终端程序，结合进程工作目录判断它是否正在使用同一个数据目录。
 def legacy_console_running(directory):
     if not sys.platform.startswith("linux"):
         return False
@@ -63,7 +63,7 @@ def legacy_console_running(directory):
             continue
     return False
 
-
+# 主窗口持有一个数据库连接，页面切换时复用当前登录身份。
 class Desktop:
     def __init__(self, root, data_dir, *, demo=False):
         self.root = root
@@ -89,7 +89,7 @@ class Desktop:
         self.root.bind("<Escape>", self.leave_fullscreen)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.open_data()
-
+    # 按业务模块转发请求，界面只传动作和表单值。
     def accounts(self, action, *args):
         return bridge.call(self.database, "account", action, args)
 
@@ -107,7 +107,7 @@ class Desktop:
                 bar.pack(fill="x", side="bottom", before=self.content, pady=(10, 0))
             else:
                 bar.pack_forget()
-
+    # 统一处理按钮回调中的业务错误，在当前窗口显示原因。
     def try_run(self, operation, parent=None):
         try:
             return operation()
@@ -121,7 +121,7 @@ class Desktop:
         if self.database is not None and sys.platform == "win32":
             self.database.close()
         self.database = None
-
+    # 切换目录前先关闭旧连接，打开失败时回到登录页显示错误。
     def open_data(self, note=""):
         self.close_data()
         self.active = False
@@ -144,7 +144,7 @@ class Desktop:
     def clear_window(self):
         for child in self.root.winfo_children():
             child.destroy()
-
+    # 普通登录和演示快捷登录共用窗口，手动模式仍可输入其他账号。
     def login_screen(self, note="", *, manual=False):
         self.active = False
         self.role = self.student_id = self.username = ""
@@ -228,7 +228,7 @@ class Desktop:
             self.login_screen("请选择演示身份重新登录。")
             raise
         self.signed_in(account)
-
+    # 只允许在退出登录后重置演示库，操作前需用户确认。
     def reset_demo(self):
         if self.active or not self.demo:
             return
@@ -256,7 +256,7 @@ class Desktop:
             self.accounts("logout")
             raise
         self.login_screen(message)
-
+    # 初始密码和重置密码只能用于进入改密界面，改密后要重新登录。
     def signed_in(self, account):
         self.active = True
         self.account_id, self.username, self.role, _, changing, self.student_id, _ = account
@@ -289,7 +289,7 @@ class Desktop:
             self.login_screen("密码已更新，请使用新密码登录。", manual=bool(self.demo))
 
         dialog.actions(3, "保存新密码", lambda: self.try_run(save, dialog))
-
+    # 按角色组成导航菜单，菜单可见性与后台权限检查分别处理。
     def workspace(self):
         self.clear_window()
         sidebar = tk.Frame(self.root, width=186, bg=NAV)
@@ -428,7 +428,7 @@ class Desktop:
                 subprocess.Popen(["explorer.exe", windows_path])
             else:
                 subprocess.Popen(["xdg-open", directory])
-
+    # 退出时同步结束后台会话，切换身份后重新建立页面。
     def logout(self, *, manual=False):
         try:
             if self.active:

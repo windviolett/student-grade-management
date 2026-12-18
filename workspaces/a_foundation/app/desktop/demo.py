@@ -1,4 +1,4 @@
-"""Prepare and open the separate dataset used in the live presentation."""
+"""准备和打开独立的答辩演示数据。"""
 
 import argparse
 from dataclasses import dataclass
@@ -50,7 +50,7 @@ class DemoPreset:
 
 
 def restore_initial_demo(directory):
-    """Recover a prepared demo when its preset administrator can no longer sign in."""
+    """预设管理员无法登录时，从已准备的演示备份中恢复初始状态。"""
     import fcntl
 
     directory = Path(directory).resolve(strict=True)
@@ -109,14 +109,14 @@ def restore_initial_demo(directory):
 
 
 def prepare(directory, example_file):
-    """Build the snapshot with the same service calls used by the desktop forms."""
+    """通过桌面表单使用的同一组业务接口建立演示数据和初始备份。"""
     directory = Path(directory).resolve()
     if directory.exists():
         raise FileExistsError(f"演示目录已存在：{directory}")
 
     sys.path.insert(0, str(APP_DIR / "build"))
     import _sgm_desktop as bridge
-
+    # 先在临时目录中建立完整样例，全部成功后再交给演示窗口。
     directory.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".sgm-defense-", dir=directory.parent) as temporary:
         draft = Path(temporary) / "prepared"
@@ -126,7 +126,7 @@ def prepare(directory, example_file):
         def call(area, action, *args):
             return bridge.call(database, area, action, args)
 
-        # Only the three local demo shortcuts share a short, per-dataset password.
+        # 仅三个本地快捷身份共用演示密码，每次创建数据集时重新生成。
         demo_password = f"demo{randbelow(10000):04d}"
         admin = ("demo_admin", demo_password)
         initial_admin = token_urlsafe(18)
@@ -134,7 +134,7 @@ def prepare(directory, example_file):
         call("account", "login", admin[0], initial_admin)
         call("account", "change_password", initial_admin, admin[1])
         call("account", "login", *admin)
-
+        # 先建教师、课程和班级，再建立学生及关联账号，满足档案引用约束。
         for teacher_id, name in TEACHERS:
             call("records", "save_teacher", teacher_id, name, "", False)
         for course_id, name in (("CPP", "C++程序设计"), ("MATH", "数学")):
@@ -164,7 +164,7 @@ def prepare(directory, example_file):
             call("account", "change_password", first, password)
             if key in {"S001", "T001"}:
                 accounts[role] = (username, password)
-
+        # 初始备份用来还原演示过程中的改动，示例调分文件单独保存。
         call("account", "login", *admin)
         baseline = Path(call("reports", "backup", str(draft / "baseline")))
         call("account", "logout")
@@ -182,7 +182,7 @@ def prepare(directory, example_file):
             "baseline": baseline.relative_to(draft).as_posix(),
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         marker.chmod(0o600)
-
+        # 先释放连接及其目录锁，再把已准备好的目录移到目标位置。
         del call, database
         draft.rename(directory)
     return directory

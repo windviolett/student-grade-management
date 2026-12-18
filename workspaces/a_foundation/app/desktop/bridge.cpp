@@ -14,7 +14,7 @@ namespace {
 using namespace sgm;
 
 const char* capsuleName = "sgm.desktop";
-
+// 一个桌面连接对应一套服务，所选数据目录和登录会话在多次操作间复用。
 struct AppSession {
     explicit AppSession(const std::string& directory) {
         const Status locked = lease.acquire(directory);
@@ -31,7 +31,7 @@ struct AppSession {
         reports = analysis::createReportService(foundation->store(), foundation->accessControl(),
             foundation->audit(), foundation->auditSink());
     }
-
+    // 成员按声明的逆序析构。依赖基础模块的服务先释放，目录锁最后释放。
     foundation::DataDirectoryLock lease;
     std::unique_ptr<foundation::IFoundationModule> foundation;
     std::unique_ptr<IAcademicService> academic;
@@ -39,11 +39,11 @@ struct AppSession {
     std::unique_ptr<IReportService> reports;
     SessionToken token;
 };
-
+// Python 释放连接对象时，通过这个回调销毁关联的 C++ 服务。
 void releaseSession(PyObject* capsule) {
     delete static_cast<AppSession*>(PyCapsule_GetPointer(capsule, capsuleName));
 }
-
+// 让智能指针在离开作用域时减少 Python 对象的引用计数，异常退出时也生效。
 struct Decref {
     void operator()(PyObject* value) const { Py_XDECREF(value); }
 };
@@ -56,7 +56,7 @@ std::string textValue(PyObject* value) {
     if (!text) throw std::invalid_argument("需要文本值。");
     return std::string(text, static_cast<std::size_t>(size));
 }
-
+// 集中检查界面传来的参数位置和类型，再转换成业务接口需要的值。
 class Arguments {
 public:
     explicit Arguments(PyObject* tuple) : tuple_(tuple) {
@@ -94,11 +94,11 @@ public:
 private:
     PyObject* tuple_;
 };
-
+// 将业务失败转换为异常，最外层统一交给桌面窗口显示。
 void require(const Status& status) {
     if (!status.ok()) throw std::runtime_error(status.message);
 }
-
+// 模板处理不同类型的查询结果，只有状态成功时才取出数据。
 template<typename T>
 T checked(Result<T> result) {
     require(result.status);
@@ -112,7 +112,7 @@ PyObject* text(const std::string& value) {
 PyObject* count(std::uint64_t value) { return PyLong_FromUnsignedLongLong(value); }
 
 PyObject* nothing() { Py_RETURN_NONE; }
-
+// 用空值表示尚未算出的指标，让界面能区分缺分和零分。
 PyObject* optionalNumber(bool hasValue, double value) {
     return hasValue ? PyFloat_FromDouble(value) : nothing();
 }
@@ -132,7 +132,7 @@ PyObject* tuple(std::initializer_list<PyObject*> items) {
     }
     return complete ? row.release() : nullptr;
 }
-
+// 每类记录提供自己的转换函数，遍历和列表构造由此模板完成。
 template<typename T, typename Convert>
 PyObject* rows(const std::vector<T>& values, Convert convert) {
     Object list(PyList_New(static_cast<Py_ssize_t>(values.size())));
@@ -190,13 +190,13 @@ ReportKind reportKind(const std::string& kind) {
 
 WriteMode writeMode(bool editing) { return editing ? WriteMode::UpdateOnly : WriteMode::CreateOnly; }
 SortOrder sortOrder(bool ascending) { return ascending ? SortOrder::Ascending : SortOrder::Descending; }
-
+// 元组顺序与桌面端解包顺序一致，只返回公开的账号信息。
 PyObject* accountRow(const AccountInfo& info) {
     return tuple({text(info.accountId), text(info.username), text(roleName(info.role)),
         PyBool_FromLong(info.enabled), PyBool_FromLong(info.mustChangePassword),
         text(info.studentId), text(info.teacherId)});
 }
-
+// 登录后把会话保存在连接内，后续请求复用它，退出或改密后清除。
 PyObject* accountAction(AppSession& session, const std::string& action, const Arguments& args) {
     auto& identity = session.foundation->identity();
     if (action == "needs_admin") return PyBool_FromLong(session.foundation->needsAdminInitialization());
@@ -232,7 +232,7 @@ PyObject* accountAction(AppSession& session, const std::string& action, const Ar
         }
         require(identity.createAccounts(session.token, batch));
     } else if (action == "enable_accounts") {
-        require(identity.setAccountsEnabled(session.token, args.ids(0), args.flag(1)));
+        require(identity.setAccountsEnabled(session.token, args.ids(0), args.flag(1)));  // 会话确定操作人。
     } else if (action == "delete_accounts") {
         require(identity.deleteAccounts(session.token, args.ids(0)));
     } else if (action == "reset_passwords") {
@@ -252,7 +252,7 @@ PyObject* studentRow(const Student& student) {
     return tuple({text(student.studentId), text(student.name), text(student.gender),
         text(student.gradeLevel), text(student.classId), text(student.contact)});
 }
-
+// 档案和成绩请求统一带上当前会话，由教务模块校验班级和学生范围。
 PyObject* academicAction(AppSession& session, const std::string& action, const Arguments& args) {
     auto& service = *session.academic;
     const auto& token = session.token;
@@ -284,7 +284,7 @@ PyObject* academicAction(AppSession& session, const std::string& action, const A
     }
     if (action == "import_grades") {
         auto result = service.importGrades(token, args.text(0), args.flag(1) ? ImportMode::Upsert : ImportMode::InsertOnly);
-        if (result.value.issues.empty()) require(result.status);
+        if (result.value.issues.empty()) require(result.status);  // 有逐行错误时保留行号和原因，供导入窗口展示。
         const auto& info = result.value;
         return tuple({PyBool_FromLong(info.committed), count(info.inserted), count(info.updated),
             rows(info.issues, [](const ImportIssue& issue) {
@@ -329,7 +329,7 @@ PyObject* academicAction(AppSession& session, const std::string& action, const A
 AuditQuery auditQuery(const Arguments& args) {
     return {args.text(0), args.text(1), args.text(2), args.text(3), args.text(4)};
 }
-
+// 把界面的查询条件转换为统计、排名、日志或导出请求。
 PyObject* reportAction(AppSession& session, const std::string& action, const Arguments& args) {
     const auto& token = session.token;
     if (action == "backup") {
@@ -409,7 +409,7 @@ PyObject* reportAction(AppSession& session, const std::string& action, const Arg
     }
     throw std::invalid_argument("未知分析或报表操作。");
 }
-
+// 只有 Python 成功创建封装对象后，才把连接的所有权从智能指针移交出去。
 PyObject* openDatabase(PyObject*, PyObject* directory) {
     try {
         std::unique_ptr<AppSession> session(new AppSession(textValue(directory)));
@@ -421,7 +421,7 @@ PyObject* openDatabase(PyObject*, PyObject* directory) {
         return nullptr;
     }
 }
-
+// 根据模块名和动作分派请求。已由 Python 设置的错误会原样保留。
 PyObject* callDatabase(PyObject*, PyObject* request) {
     PyObject* capsule = nullptr;
     const char* area = nullptr;
@@ -442,7 +442,7 @@ PyObject* callDatabase(PyObject*, PyObject* request) {
         return nullptr;
     }
 }
-
+// 对外只暴露打开数据库和发起调用两个入口。
 PyMethodDef methods[] = {
     {"open_database", openDatabase, METH_O, "Open one local data directory."},
     {"call", callDatabase, METH_VARARGS, "Execute a service operation."},
@@ -451,6 +451,6 @@ PyMethodDef methods[] = {
 
 PyModuleDef module = {PyModuleDef_HEAD_INIT, "_sgm_desktop",
     "Local C++ service adapter for the desktop interface.", -1, methods, nullptr, nullptr, nullptr, nullptr};
-} // namespace
+}
 
 PyMODINIT_FUNC PyInit__sgm_desktop() { return PyModule_Create(&module); }

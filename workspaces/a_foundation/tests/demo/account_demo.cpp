@@ -58,10 +58,10 @@ bool expect(const Status& actual, ErrorCode expected, const char* label) {
     std::cout << (ok ? "[通过] " : "[未通过] ") << label << " -> " << codeName(actual.code) << '\n';
     return ok;
 }
-
+// 使用固定的测试数据自动演示查看账号和启停操作。
 int automaticDemo() {
     Fixture fixture;
-    IIdentityService& service = fixture.identity; // Real interface dispatch.
+    IIdentityService& service = fixture.identity;  // 通过基类引用调用具体实现。
     bool ok = true;
     std::cout << "AI 版账号查询与启停演示\n"
               << "本程序使用独立的虚构账号、预置测试身份及内存替身；未实现真实登录和文件保存。\n\n"
@@ -123,7 +123,7 @@ bool readEnabled(bool& enabled) {
     return true;
 }
 int interactiveDemo() {
-    Fixture fixture;
+    Fixture fixture;  // 交互演示只改内存中的样例，退出后不保存。
     IIdentityService& service = fixture.identity;
     std::cout << "AI 版账号管理演示\n"
               << "使用虚构数据和预置测试管理员；重启后恢复样例，不进行真实登录或文件保存。\n";
@@ -146,7 +146,7 @@ int interactiveDemo() {
             std::vector<Id> ids;
             std::istringstream parser(input); Id id;
             while (parser >> id) ids.push_back(id);
-            // 菜单先给出易懂的提示；服务层仍保留自己的完整校验。
+            // 菜单先提示输入问题，服务层仍会完整校验。
             if (ids.empty()) { std::cout << "请至少输入一个账号 ID，本次未修改数据。\n"; continue; }
             if (choice == "3" && ids.size() != 1) { std::cout << "请输入且只输入一个 ID。\n"; continue; }
             bool enabled = false;

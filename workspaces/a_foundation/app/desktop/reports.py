@@ -13,7 +13,7 @@ ERROR_NAMES = (
 )
 AUDIT_FIELDS = ("操作者账号 ID", "动作代码", "起始时间（含）", "结束时间（不含）", "关键词")
 
-
+# 成绩表按班级展开，一行对应一名学生，每门课程占一列。
 def page_grades(app):
     body = app.page("成绩录入")
     controls = toolbar(body)
@@ -52,7 +52,7 @@ def page_grades(app):
             app.status("暂无班级，请在班级管理中建立班级。")
             return
         students = app.records("students", class_id, "")
-        # A subject ranking supplies one permission-checked column, including zero scores.
+        # 每门课用已通过权限检查的单科排名填一列，零分照常显示，缺失项标为未录入。
         scores = {}
         for course_id, _, _ in courses:
             for _, sid, _, value in app.reports("ranking", class_id, "subject", course_id, False):
@@ -75,7 +75,7 @@ def page_grades(app):
         if not rows:
             raise ValueError("请先选择一名学生。")
         return rows[0][:2]
-
+    # 从选中行取得学号，课程与分数由录入窗口提供。
     def edit_score():
         student_id, name = selected()
         if not courses:
@@ -138,7 +138,7 @@ def page_grades(app):
         lambda: summary_window(app, selected()[0]))).pack(side="right", padx=(0, 8))
     load_class()
 
-
+# 区分仅新增与允许更新两种导入方式，实际解析和提交由教务服务处理。
 def import_grades(app, refresh):
     dialog = Dialog(app.root, "TXT 成绩导入", width=610)
     frame = dialog.body
@@ -173,7 +173,7 @@ def import_grades(app, refresh):
         app.status(f"成绩导入成功 · 新增 {inserted} 条 · 更新 {updated} 条")
 
     dialog.actions(3, "导入", lambda: app.try_run(run, dialog))
-
+    # 导入失败时显示原始文件行号，让用户能直接定位需要修正的记录。
     def issues_dialog(app, issues):
         report = Dialog(dialog, "导入校验失败", width=680)
         ttk.Label(report.body, text="本批成绩未写入。请根据下表修正源文件。").grid(
@@ -212,7 +212,7 @@ def page_summary(app):
     frame = app.page("我的成绩")
     render_summary(app, frame, app.student_id, app.root)
 
-
+# 合并个人成绩汇总和本人名次，分别展示单科名次与综合名次。
 def render_summary(app, frame, student_id, parent):
     sid, total_courses, recorded, total, average, gpa, scores = app.reports("summary", student_id)
     ranks = app.reports("own_ranks", student_id)
@@ -295,7 +295,7 @@ def page_analysis(app):
         if not course.value():
             raise ValueError("请选择课程。")
         return course.value()
-
+    # 切换排名和统计时清除上一次结果，按指标决定是否要求指定课程。
     def refresh():
         for child in output.winfo_children():
             child.destroy()
@@ -343,7 +343,7 @@ def page_analysis(app):
         else:
             chart_button.pack_forget()
         refresh()
-
+    # 导出图表时沿用当前班级和课程，图形类型可在保存前切换。
     def export_chart():
         class_id, course_id = selected_class(), selected_course()
         dialog = Dialog(app.root, "导出成绩图表")
@@ -357,7 +357,7 @@ def page_analysis(app):
                 app.files_saved(files)
 
         dialog.actions(1, "选择目录并导出", lambda: app.try_run(save, dialog))
-
+    # 不同报表需要的条件不同，单科报表还需选定课程。
     def export_class():
         class_id = selected_class()
         dialog = Dialog(app.root, "导出班级报表")
@@ -404,7 +404,7 @@ def page_analysis(app):
         control.bind("<<ComboboxSelected>>", lambda _: app.try_run(refresh))
     class_selected()
 
-
+# 图表和文字共用同一份分段统计，切换显示方式无需重新计算成绩。
 def render_distribution(parent, info, chart_type):
     students, recorded, missing, average, high, low, pass_rate, bands, passed, failed = info
     border, content = panel(parent)
@@ -449,7 +449,7 @@ def render_distribution(parent, info, chart_type):
 
 BAND_COLORS = ("#bd624c", "#d39543", "#4c9b92", "#487fbc", "#234f8d")
 
-
+# 根据分段人数绘制柱状图或饼图，画布尺寸决定各部分的位置。
 def draw_bands(canvas, bands, *, pie=False):
     canvas.delete("all")
     width, height = canvas.winfo_width(), canvas.winfo_height()
@@ -521,7 +521,7 @@ AUDIT_ACTIONS = {
 
 AUDIT_TARGETS = {"accounts": "全部账号", "audit": "日志", "database": "数据库", "grades": "成绩"}
 
-
+# 管理员、教师和学生共用日志页，查询结果的可见范围由服务层限定。
 def page_audit(app):
     personal = app.role == "student"
     body = app.page("登录记录" if personal else "操作日志")
@@ -578,7 +578,7 @@ def page_audit(app):
             dialog.destroy()
 
         dialog.actions(6, "应用筛选", lambda: app.try_run(apply, dialog))
-
+    # 导出沿用当前筛选项，保证文件和页面采用相同的筛选条件。
     def export():
         folder = filedialog.askdirectory(parent=app.root, initialdir=app.data_dir)
         if folder:
@@ -608,7 +608,7 @@ def audit_description(result, detail):
         return ERROR_NAMES[result] if result < len(ERROR_NAMES) else "操作失败"
     return detail
 
-
+# 恢复备份会替换当前数据并结束会话，成功后切回登录页。
 def page_backups(app):
     body = app.page("备份与恢复")
     card = ttk.Frame(body, style="Card.TFrame", padding=24)
@@ -635,7 +635,7 @@ def page_backups(app):
     button(buttons, "创建备份", lambda: app.try_run(backup), True).pack(side="left")
     button(buttons, "从备份恢复", lambda: app.try_run(restore)).pack(side="left", padx=(8, 0))
 
-
+# 用当前登录账号绑定的学号读取个人资料。
 def page_profile(app):
     body = app.page("个人资料")
     student_id, name, gender, grade, class_id, contact = app.records("student", app.student_id)

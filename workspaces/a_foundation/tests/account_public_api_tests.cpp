@@ -1,4 +1,4 @@
-// Contract-level consumer: deliberately no foundation src/ or support/ headers.
+// 仅通过公开头文件测试，验证其他模块无需引用基础模块的内部实现。
 #include "sgm/foundation/module.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -9,7 +9,7 @@ using namespace sgm::foundation;
 namespace {
 #define CHECK(condition) do { if (!(condition)) throw std::runtime_error(#condition); } while (false)
 
-// Test-only dependencies. These are not a persistence or login implementation.
+// 下方的替代对象只提供测试所需的数据和行为，实际登录与存储另行测试。
 class Store final : public IDataStore {
 public:
     DatabaseState state;
@@ -85,7 +85,7 @@ public:
         return Status::success();
     }
 };
-
+// 通过公开工厂创建服务，检查调用方能否只依赖接口完成账号操作。
 void exercisePublicFactory() {
     Store store; Sessions sessions(store); Audit audit;
     std::unique_ptr<IIdentityService> identity = createAccountIdentityService(
@@ -112,7 +112,7 @@ void exercisePublicFactory() {
     CHECK(!sessions.principal("TEST_ONLY_STUDENT").ok());
     CHECK(identity->login("unused", "unused").status.code == ErrorCode::NotImplemented);
 }
-} // namespace
+}
 
 int main() {
     try {

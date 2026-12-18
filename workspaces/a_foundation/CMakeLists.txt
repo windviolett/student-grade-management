@@ -8,7 +8,7 @@ set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# A adds only production src/*.cpp here. Keep app/ and tests/ out of the library.
+# 基础库只包含正式实现，菜单和测试分别构建成独立程序。
 set(SGM_A_SOURCES
     src/access_control.cpp
     src/account_collection.cpp
@@ -45,7 +45,7 @@ target_include_directories(a_identity_tests PRIVATE src tests)
 sgm_set_warnings(a_identity_tests)
 add_test(NAME a_identity_tests COMMAND a_identity_tests)
 
-# An external consumer links only the public target/header, with no src/ access.
+# 模拟外部模块，只通过公开头文件和公开目标验证账号接口。
 add_executable(a_account_public_api_tests tests/account_public_api_tests.cpp)
 target_link_libraries(a_account_public_api_tests PRIVATE sgm_foundation)
 sgm_set_warnings(a_account_public_api_tests)
@@ -56,7 +56,7 @@ target_link_libraries(a_foundation_runtime_tests PRIVATE sgm_foundation)
 sgm_set_warnings(a_foundation_runtime_tests)
 add_test(NAME a_foundation_runtime_tests COMMAND a_foundation_runtime_tests)
 
-# Demo-only fixtures stay out of sgm_foundation and the future sgm_app.
+# 演示所用的模拟数据只链接到示例程序。
 add_executable(a_account_demo tests/demo/account_demo.cpp)
 target_link_libraries(a_account_demo PRIVATE sgm_foundation)
 target_include_directories(a_account_demo PRIVATE src tests)

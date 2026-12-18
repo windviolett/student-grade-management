@@ -1,4 +1,4 @@
-"""Small, resolution-independent drawings for the Tk login and navigation views."""
+"""使用画布绘制登录页与导航图标，尺寸随界面缩放。"""
 
 import tkinter as tk
 from tkinter import ttk
@@ -52,7 +52,7 @@ def draw_campus(canvas, width, height):
         line(x - w, y + h * .62, x + w, y + h * .62, color=shade)
         line(x - w - 2, y - 2, x + w + 2, y - 2, color=light)
 
-    # The long wings meet a clock tower above the central entrance.
+    # 两侧教学楼在中央入口上方与钟楼相接。
     for side in (-1, 1):
         roof(side * 68, 130, side * 87, 157, side * 303, 157, side * 337, 130)
         block(side * 70, 0, side * 336, 130)
@@ -113,7 +113,7 @@ def draw_campus(canvas, width, height):
     book(canvas, center - 16 * 1.45, top - 55, 1.45)
     canvas.create_text(center, top + 36, text="学生成绩管理系统", font="SgmBrandFont", fill=WHITE)
 
-
+# 各图标共用绘制原点和颜色，导航栏切换状态时无需加载图片。
 def glyph(canvas, name, x, y, ink):
     def line(*points):
         canvas.create_line(*(n + (x if i % 2 == 0 else y) for i, n in enumerate(points)),
@@ -175,7 +175,7 @@ class NavigationButton(ttk.Button):
         self.configure(style="NavActive.TButton" if active else "Nav.TButton")
         self.icon.configure(bg=NAV_SELECTED if active else NAV)
 
-
+# 角色入口在同一画布内绘制文字和图案，整块区域响应选择。
 class RoleButton(tk.Canvas):
     def __init__(self, parent, role, label, username, command):
         super().__init__(parent, width=1, height=70, background=WHITE, takefocus=True,

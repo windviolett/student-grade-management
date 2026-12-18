@@ -7,8 +7,8 @@ namespace sgm { namespace foundation {
 
 class SessionRegistry;
 
-// Injected dependencies outlive this service. Both constructors require the
-// access policy and the invalidator to share the same session state.
+// 服务只借用这些依赖。权限查询和会话撤销必须使用同一份会话状态。
+// 第一个构造函数供独立账号测试使用，完整登录流程还需要会话注册表和密码服务。
 class AccountIdentityService final : public IIdentityService {
 public:
     AccountIdentityService(IDataStore& store, IAccessControl& access,
@@ -34,14 +34,14 @@ private:
         bool known = false;
         Principal actor;
         std::string username;
-        DatabaseState state;
-        std::size_t actorIndex = 0;
+        DatabaseState state;  // 本次操作独立使用的数据副本。
+        std::size_t actorIndex = 0;  // 操作者在该副本中的位置。
     };
     IDataStore& store_;
     IAccessControl& access_;
     IAuditSink& audit_;
     IAccountSessionInvalidator& sessions_;
-    SessionRegistry* registry_ = nullptr;
+    SessionRegistry* registry_ = nullptr;  // 精简构造方式不提供登录会话管理。
     const IPasswordHasher* passwords_ = nullptr;
     Status resolve(const SessionToken& token, Context& context);
     Status prepare(const SessionToken& token, Context& context);

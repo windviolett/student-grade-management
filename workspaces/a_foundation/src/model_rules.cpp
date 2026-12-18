@@ -42,7 +42,7 @@ Status missing(const char* message) {
     return Status::failure(ErrorCode::NotFound, message);
 }
 
-} // namespace
+}
 
 bool validId(const Id& id) {
     return !id.empty() && id.size() <= 32 && std::all_of(id.begin(), id.end(), idCharacter);
@@ -56,7 +56,7 @@ bool validUsername(const std::string& name) {
     return name.size() >= 3 && name.size() <= 32 &&
         std::all_of(name.begin(), name.end(), [](char c) { return idCharacter(c) || c == '.'; });
 }
-
+// 用户名保存和登录匹配前统一转成小写，账号编号仍按原值比较。
 std::string canonicalUsername(std::string name) {
     for (char& c : name)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -64,7 +64,7 @@ std::string canonicalUsername(std::string name) {
 }
 
 bool validText(const std::string& text) {
-    // Reject malformed UTF-8, overlong encodings, surrogates and NUL/control bytes.
+    // 拒绝无效的 UTF-8、过长编码、代理码点、空字符和控制字符。
     for (std::size_t i = 0; i < text.size();) {
         const unsigned char first = static_cast<unsigned char>(text[i++]);
         if (first < 0x80) {
@@ -88,7 +88,7 @@ bool validText(const std::string& text) {
     }
     return true;
 }
-
+// 校验时间格式和日期取值，日志筛选才能直接按字符串比较时间。
 bool validTimestamp(const std::string& timestamp) {
     if (timestamp.size() != 25 || timestamp[4] != '-' || timestamp[7] != '-' ||
         timestamp[10] != 'T' || timestamp[13] != ':' || timestamp[16] != ':' ||
@@ -111,7 +111,7 @@ bool validTimestamp(const std::string& timestamp) {
 std::string currentTimestamp() {
     const std::time_t now = std::time(nullptr);
     if (now == static_cast<std::time_t>(-1)) return {};
-    // The v1 format always uses +08:00, independently of the host time zone.
+    // 第一版文件格式统一采用东八区时间，不随运行设备的时区变化。
     const std::time_t shifted = now + 8 * 60 * 60;
     const std::tm* time = std::gmtime(&shifted);
     char text[32];
@@ -142,7 +142,7 @@ Status validateAccounts(const DatabaseState& state) {
     std::set<Id> students, teachers;
     for (const Student& student : state.students) students.insert(student.studentId);
     for (const Teacher& teacher : state.teachers) teachers.insert(teacher.teacherId);
-
+    // 分别检查账号编号、用户名和人员绑定，防止一个档案重复绑定。
     std::set<Id> ids, usernames, linkedStudents, linkedTeachers;
     bool hasEnabledAdmin = false;
     for (const AccountRecord& record : state.accounts) {
@@ -178,7 +178,7 @@ Status validateAccounts(const DatabaseState& state) {
         return Status::failure(ErrorCode::PermissionDenied, "must retain an enabled administrator");
     return Status::success();
 }
-
+// 先检查各类档案，再沿教师、班级、课程、学生的关联关系核对成绩。
 Status validateState(const DatabaseState& state) {
     if (state.schemaVersion != 1) return invalid("unsupported state schema");
     std::set<Id> teacherIds, courseIds;
@@ -218,7 +218,7 @@ Status validateState(const DatabaseState& state) {
         if (!studentClasses.insert(std::make_pair(student.studentId, student.classId)).second)
             return duplicate("duplicate student ID");
     }
-    std::set<std::pair<Id, Id> > gradeKeys;
+    std::set<std::pair<Id, Id> > gradeKeys;  // 同一学生的同一门课程只能有一条成绩。
     for (const GradeRecord& grade : state.grades) {
         if (!validId(grade.studentId) || !validId(grade.courseId) || !validId(grade.updatedBy) ||
             !validTimestamp(grade.updatedAt) || grade.scoreHundredths < 0 || grade.scoreHundredths > 10000)

@@ -11,7 +11,7 @@ RECORDS = {
     "courses": ("课程管理", "课程", ("课程编号", "课程名称", "学分")),
 }
 
-
+# 教师、班级、课程和学生共用档案页，用类别选择字段和操作。
 def page_records(app, key):
     title, noun, headings = RECORDS[key]
     body = app.page(title)
@@ -86,7 +86,7 @@ def page_records(app, key):
         button(controls, "刷新", lambda: app.try_run(refresh)).pack(side="left")
     refresh()
 
-
+# 新增和编辑共用表单，编辑时沿用原档案的编号。
 def edit_record(app, key, record, refresh):
     _, noun, headings = RECORDS[key]
     editing = record is not None
@@ -153,7 +153,7 @@ def edit_record(app, key, record, refresh):
 
     dialog.actions(action_row, "保存", lambda: app.try_run(save, dialog))
 
-
+# 账号页把选中的编号交给批量接口，不依赖列表中的显示顺序。
 def page_accounts(app):
     body = app.page("账号管理")
     controls = toolbar(body)
@@ -197,7 +197,7 @@ def page_accounts(app):
     button(controls, "删除", lambda: app.try_run(remove)).pack(side="right")
     refresh()
 
-
+# 先把完整的账号资料加入待创建列表，再一次提交。
 def edit_accounts(app, refresh):
     current = app.accounts("accounts")
     linked_teachers = {row[6] for row in current}
@@ -224,7 +224,7 @@ def edit_accounts(app, refresh):
         selected = binding.value()
         id_var.set(selected)
         username.set(selected.lower())
-
+    # 切换角色时只列出可绑定的档案，并排除本批已选的人员。
     def refresh_bindings(_event=None):
         queued_links = {(item[2], item[3]) for item in queued}
         if role.value() == "admin":
@@ -288,7 +288,7 @@ def edit_accounts(app, refresh):
     refresh_bindings()
     dialog.actions(8, "创建", lambda: app.try_run(submit, dialog))
 
-
+# 批量重置使用选中的账号编号，下一次登录时需自行修改密码。
 def reset_accounts(app, ids, refresh):
     dialog = Dialog(app.root, "设置临时密码")
     ttk.Label(dialog.body, text=f"为 {len(ids)} 个账号设置临时密码。重新登录后需改密。").grid(

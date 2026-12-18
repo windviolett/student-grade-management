@@ -11,7 +11,7 @@ using namespace sgm::foundation::test_support;
 namespace ops = sgm::foundation::account_ops;
 
 #define CHECK(condition) do { if (!(condition)) throw std::runtime_error(#condition); } while (false)
-
+// 检查公开列表是独立副本，并区分编号格式错误和账号不存在。
 void publicCopiesAndLookup() {
     Fixture f;
     Result<std::vector<AccountInfo> > result = f.identity.listAccounts(adminToken());
@@ -34,7 +34,7 @@ void batchReferenceOverload() {
 }
 void missingTargetRollsBackWholeBatch() {
     Fixture f;
-    const Status status = f.identity.setAccountsEnabled(adminToken(), {"S001", "X999"}, false);
+    const Status status = f.identity.setAccountsEnabled(adminToken(), {"S001", "X999"}, false);  // 第二个账号不存在。
     CHECK(status.code == ErrorCode::NotFound);
     CHECK(enabled(f.store.peek(), "S001") && f.store.commitCalls == 0);
     CHECK(f.access.principal(studentToken()).ok());
@@ -62,7 +62,7 @@ void invalidBatchesNeverWrite() {
     }
 }
 void lastAdministratorProtected() {
-    ops::AccountList accounts = sampleState().accounts;
+    ops::AccountList accounts = sampleState().accounts;  // 样例中仅有一名可用管理员。
     CHECK(ops::setEnabled(accounts, Id("A001"), false).code == ErrorCode::PermissionDenied);
     CHECK(accounts[0].info.enabled);
 }
@@ -129,7 +129,7 @@ void successfulBatchCommitsOnceAndRevokes() {
     IIdentityService& api = f.identity;
     CHECK(api.setAccountsEnabled(adminToken(), {"S001", "S002"}, false).ok());
     CHECK(!enabled(f.store.peek(), "S001") && !enabled(f.store.peek(), "S002"));
-    CHECK(f.store.commitCalls == 1 && f.store.peek().revision == 1);
+    CHECK(f.store.commitCalls == 1 && f.store.peek().revision == 1);  // 一批账号共用一次提交和一个版本号。
     CHECK(f.store.committedEvents.size() == 1 && f.audit.events.empty());
     CHECK(f.store.committedEvents[0].action == "account.disable");
     CHECK(f.store.committedEvents[0].target == "S001,S002");
@@ -142,11 +142,11 @@ void reenablingDoesNotResurrectOldSessions() {
     CHECK(f.identity.setAccountsEnabled(adminToken(), {"S001"}, false).ok());
     CHECK(f.identity.setAccountsEnabled(adminToken(), {"S001"}, true).ok());
     CHECK(enabled(f.store.peek(), "S001"));
-    CHECK(f.access.principal(studentToken()).status.code == ErrorCode::Unauthenticated);
+    CHECK(f.access.principal(studentToken()).status.code == ErrorCode::Unauthenticated);  // 需重新登录。
     CHECK(f.sessions.add("new-test-student-session", "S001").ok());
     CHECK(f.access.principal("new-test-student-session").ok());
 }
-void failedCommitPreservesDataSessionsAndSuccessLog() {
+void failedCommitPreservesDataSessionsAndSuccessLog() {  // 提交失败时保留账号状态和会话。
     const ErrorCode errors[] = {ErrorCode::IoError, ErrorCode::Conflict, ErrorCode::AuditUnavailable};
     const std::vector<std::vector<Id> > batches = {{"S001"}, {"S002"}, {"S001", "S002"}};
     for (std::size_t i = 0; i < 3; ++i) {
@@ -189,7 +189,7 @@ void anotherAdministratorCanBeDisabled() {
     CHECK(!f.sessions.accountFor("second-admin-session").ok());
 }
 void unfinishedMethodsRemainExplicit() {
-    Fixture f;
+    Fixture f;  // 这里用精简构造函数，未注入完整登录和密码服务。
     CHECK(f.identity.login("unused", "unused").status.code == ErrorCode::NotImplemented);
     CHECK(f.identity.logout(adminToken()).code == ErrorCode::NotImplemented);
     CHECK(f.identity.changePassword(adminToken(), "unused", "unused").code == ErrorCode::NotImplemented);
@@ -204,7 +204,7 @@ void sessionRegistryRejectsInvalidAndDuplicateTokens() {
     CHECK(sessions.add("a-test-token", "").code == ErrorCode::InvalidArgument);
     CHECK(sessions.add("a-test-token", "A001").ok());
     CHECK(sessions.add("a-test-token", "S001").code == ErrorCode::AlreadyExists);
-    CHECK(sessions.accountFor("a-test-token").value == "A001");
+    CHECK(sessions.accountFor("a-test-token").value == "A001");  // 重复注册失败后，原会话仍归原账号。
     sessions.revokeAccounts({"A001"});
     CHECK(sessions.accountFor("a-test-token").status.code == ErrorCode::Unauthenticated);
 }
